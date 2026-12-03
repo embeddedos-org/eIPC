@@ -266,13 +266,22 @@ eipc_status_t eipc_header_to_json(const eipc_header_t *hdr,
 eipc_status_t eipc_chat_request_to_json(const eipc_chat_request_t *req,
                                         char *buf, size_t buf_size, size_t *written) {
     int n;
+    char escaped_prompt[EIPC_MAX_PAYLOAD * 2];
+    char escaped_session[EIPC_SESSION_ID_MAX * 2];
+    char escaped_model[128];
+
     if (!req || !buf || !written) return EIPC_ERR_INVALID;
+
+    json_escape(req->session_id, escaped_session, sizeof(escaped_session));
+    json_escape(req->user_prompt, escaped_prompt, sizeof(escaped_prompt));
+    json_escape(req->model, escaped_model, sizeof(escaped_model));
+
     n = snprintf(buf, buf_size,
         "{\"session_id\":\"%s\","
         "\"user_prompt\":\"%s\","
         "\"model\":\"%s\","
         "\"max_tokens\":%d}",
-        req->session_id, req->user_prompt, req->model, req->max_tokens);
+        escaped_session, escaped_prompt, escaped_model, req->max_tokens);
     if (n < 0 || (size_t)n >= buf_size) return EIPC_ERR_FRAME_TOO_LARGE;
     *written = (size_t)n;
     return EIPC_OK;
@@ -296,13 +305,22 @@ eipc_status_t eipc_chat_request_from_json(const char *json, size_t json_len,
 eipc_status_t eipc_chat_response_to_json(const eipc_chat_response_t *resp,
                                          char *buf, size_t buf_size, size_t *written) {
     int n;
+    char escaped_session[EIPC_SESSION_ID_MAX * 2];
+    char escaped_response[EIPC_MAX_PAYLOAD * 2];
+    char escaped_model[128];
+
     if (!resp || !buf || !written) return EIPC_ERR_INVALID;
+
+    json_escape(resp->session_id, escaped_session, sizeof(escaped_session));
+    json_escape(resp->response, escaped_response, sizeof(escaped_response));
+    json_escape(resp->model, escaped_model, sizeof(escaped_model));
+
     n = snprintf(buf, buf_size,
         "{\"session_id\":\"%s\","
         "\"response\":\"%s\","
         "\"model\":\"%s\","
         "\"tokens_used\":%d}",
-        resp->session_id, resp->response, resp->model, resp->tokens_used);
+        escaped_session, escaped_response, escaped_model, resp->tokens_used);
     if (n < 0 || (size_t)n >= buf_size) return EIPC_ERR_FRAME_TOO_LARGE;
     *written = (size_t)n;
     return EIPC_OK;
