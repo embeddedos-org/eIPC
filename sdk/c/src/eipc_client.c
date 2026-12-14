@@ -272,6 +272,14 @@ eipc_status_t eipc_client_receive(eipc_client_t *c, eipc_message_t *msg) {
     rc = eipc_transport_recv_frame(c->sock, &frame);
     if (rc != EIPC_OK) return rc;
 
+    /* Fail closed, mirroring the Go core (verifyFrameIntegrity): a keyed
+     * endpoint must not let the sender decide whether authentication
+     * happens by omitting EIPC_FLAG_HMAC. Reject unsigned frames before
+     * parsing the header or payload. An empty key (hmac_key_len == 0)
+     * keeps the previous behaviour, as in Go. */
+    if (c->hmac_key_len > 0 && !(frame.flags & EIPC_FLAG_HMAC))
+        return EIPC_ERR_AUTH;
+
     if (frame.flags & EIPC_FLAG_HMAC) {
         uint8_t signable[EIPC_FRAME_BUF_SIZE];
         size_t signable_len = eipc_frame_signable_bytes(&frame, signable, sizeof(signable));
