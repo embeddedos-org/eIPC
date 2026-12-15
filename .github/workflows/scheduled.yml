@@ -1,0 +1,521 @@
+name: Scheduled
+
+# Every job whose only triggers are schedule / workflow_dispatch: the nightly
+# regression, the weekly full test and vulnerability check, and the EoSim
+# sanity and CLI validation runs. Each cron below belongs to one former
+# workflow, and each job runs only for its own cron (github.event.schedule).
+# A manual run (workflow_dispatch) picks one former workflow with the `only`
+# input.
+# governance/workflows.json in embeddedos-org/.github limits this repository
+# to a fixed set of workflow files; add a job to an existing file instead of
+# adding a file.
+#
+# There is no `all` choice: qemu-test and simulation-test upload artifacts
+# with the same names (eosim-validation-<platform>), which upload-artifact@v4
+# rejects within one run. Before the merge they were separate runs.
+on:
+  schedule:
+    - cron: "0 2 * * *"   # nightly (was nightly.yml)
+    - cron: "0 6 * * 1"   # weekly (was weekly.yml)
+    - cron: '0 4 * * *'   # eosim-sanity (was eosim-sanity.yml)
+    - cron: '0 5 * * *'   # qemu-test (was qemu-test.yml)
+    - cron: "0 3 * * *"   # simulation-test (was simulation-test.yml)
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Former workflow whose jobs to run
+        type: choice
+        default: nightly
+        options:
+          - nightly
+          - weekly
+          - eosim-sanity
+          - qemu-test
+          - simulation-test
+
+# Every former workflow had a workflow-level concurrency group of
+# `${{ github.workflow }}-${{ github.ref }}` with cancel-in-progress: false.
+# The group is keyed on the former workflow here, so runs of one former
+# workflow still queue behind each other and different crons never do.
+concurrency:
+  group: scheduled-${{ github.event_name == 'schedule' && (github.event.schedule == '0 2 * * *' && 'nightly' || github.event.schedule == '0 6 * * 1' && 'weekly' || github.event.schedule == '0 4 * * *' && 'eosim-sanity' || github.event.schedule == '0 5 * * *' && 'qemu-test' || github.event.schedule == '0 3 * * *' && 'simulation-test' || github.event.schedule) || inputs.only }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  # ── nightly (was nightly.yml, "Nightly Regression") ───────────────────
+
+  # Was nightly.yml.
+  test:
+    name: Test (${{ matrix.os }})
+    if: github.event.schedule == '0 2 * * *' || inputs.only == 'nightly'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+      - name: Build
+        run: go build ./...
+      - name: Test
+        run: go test -race -v -count=1 ./...
+      - name: Vet
+        run: go vet ./...
+
+  # Was nightly.yml.
+  report:
+    name: Nightly Report
+    runs-on: ubuntu-latest
+    needs: [test]
+    if: always() && (github.event.schedule == '0 2 * * *' || inputs.only == 'nightly')
+    steps:
+      - name: Results
+        run: |
+          echo "## Nightly Regression Report — EIPC"
+          echo "Date: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          echo "| Job | Status |"
+          echo "|---|---|"
+          echo "| Tests | ${{ needs.test.result }} |"
+          if [ "${{ needs.test.result }}" != "success" ]; then
+            echo "❌ REGRESSION DETECTED"
+            exit 1
+          fi
+          echo "✅ All checks passed"
+
+  # ── weekly (was weekly.yml, "Weekly") ─────────────────────────────────
+
+  # Was weekly.yml.
+  full-test:
+    name: Full Test (${{ matrix.os }})
+    if: github.event.schedule == '0 6 * * 1' || inputs.only == 'weekly'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+      - name: Build
+        run: go build ./...
+      - name: Test
+        run: go test -race -v -count=1 ./...
+      - name: Vet
+        run: go vet ./...
+
+  # Was weekly.yml.
+  vulnerability-check:
+    name: Vulnerability Check
+    if: github.event.schedule == '0 6 * * 1' || inputs.only == 'weekly'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.10"
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@latest
+      - name: Run govulncheck
+        run: govulncheck ./...
+
+  # Was weekly.yml (job id `report`, renamed: nightly.yml had one too).
+  weekly-report:
+    name: Weekly Report
+    runs-on: ubuntu-latest
+    needs: [full-test, vulnerability-check]
+    if: always() && (github.event.schedule == '0 6 * * 1' || inputs.only == 'weekly')
+    steps:
+      - name: Summary
+        run: |
+          echo "## Weekly Report — EIPC"
+          echo "| Job | Status |"
+          echo "|---|---|"
+          echo "| Full tests | ${{ needs.full-test.result }} |"
+          echo "| Vulnerability check | ${{ needs.vulnerability-check.result }} |"
+
+  # ── eosim-sanity (was eosim-sanity.yml, "EoSim Sanity") ───────────────
+  # EOSIM_VERSION was a workflow-level env in eosim-sanity.yml, qemu-test.yml
+  # and simulation-test.yml: install an existing immutable EoSim release tag
+  # directly from source. It is set on every job from those workflows.
+
+  # Was eosim-sanity.yml.
+  install-validate:
+    name: Install & Validate (${{ matrix.os }}, Python ${{ matrix.python-version }})
+    if: github.event.schedule == '0 4 * * *' || inputs.only == 'eosim-sanity'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install EoSim
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git "${{ runner.temp }}/eosim"
+          pip install -e "${{ runner.temp }}/eosim"
+      - name: Verify installation
+        run: |
+          eosim --version
+          eosim list
+      - name: Exercise registry and doctor commands
+        run: |
+          eosim list
+          eosim doctor
+
+  # Was eosim-sanity.yml.
+  nested-simulation:
+    name: EoSim run smoke check (${{ matrix.platform }})
+    needs: install-validate
+    if: github.event.schedule == '0 4 * * *' || inputs.only == 'eosim-sanity'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - x86_64-linux
+          - arm64-linux
+          - riscv64-linux
+          - stm32f4
+          - raspi4
+          - esp32
+          - nrf52
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install EoSim from source
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git /tmp/eosim
+          pip install -e /tmp/eosim
+      - name: Exercise EoSim run command (${{ matrix.platform }})
+        run: |
+          eosim run ${{ matrix.platform }} --headless --timeout 10
+          echo "${{ matrix.platform }}: eosim run exited successfully (execution may be a dry run)"
+
+  # Was eosim-sanity.yml.
+  nested-guest-install:
+    name: Linux platform run smoke check (${{ matrix.guest }})
+    needs: install-validate
+    if: github.event.schedule == '0 4 * * *' || inputs.only == 'eosim-sanity'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - guest: Linux x86_64
+            platform: x86_64-linux
+          - guest: Linux aarch64
+            platform: arm64-linux
+          - guest: Linux riscv64
+            platform: riscv64-linux
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install EoSim from source
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git /tmp/eosim
+          pip install -e /tmp/eosim
+      - name: Exercise EoSim run command for ${{ matrix.guest }}
+        run: |
+          echo "=== Platform run smoke check: ${{ matrix.guest }} ==="
+          eosim run ${{ matrix.platform }} --headless --timeout 15
+          echo "${{ matrix.guest }}: eosim run exited successfully (execution may be a dry run)"
+
+  # Was eosim-sanity.yml.
+  windows-sanity:
+    name: Windows Sanity
+    needs: install-validate
+    if: github.event.schedule == '0 4 * * *' || inputs.only == 'eosim-sanity'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test EoSim on Windows
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git "${{ runner.temp }}/eosim"
+          pip install -e "${{ runner.temp }}/eosim"
+          eosim --version
+          eosim list
+          eosim doctor
+
+  # Was eosim-sanity.yml.
+  macos-sanity:
+    name: macOS Sanity
+    needs: install-validate
+    if: github.event.schedule == '0 4 * * *' || inputs.only == 'eosim-sanity'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test EoSim on macOS
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git "${{ runner.temp }}/eosim"
+          pip install -e "${{ runner.temp }}/eosim"
+          eosim --version
+          eosim list
+          eosim doctor
+
+  # Was eosim-sanity.yml.
+  sanity-gate:
+    name: EoSim Sanity Gate
+    env:
+      EOSIM_VERSION: "3.0.1"
+    if: always() && (github.event.schedule == '0 4 * * *' || inputs.only == 'eosim-sanity')
+    needs: [install-validate, nested-simulation, nested-guest-install, windows-sanity, macos-sanity]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Results
+        run: |
+          echo "════════════════════════════════════════════════"
+          echo "  EoSim Sanity Results"
+          echo "════════════════════════════════════════════════"
+          echo "Install & Validate (3 OS × 3 Py):  ${{ needs.install-validate.result }}"
+          echo "Run-command smoke checks (7):        ${{ needs.nested-simulation.result }}"
+          echo "Linux platform smoke checks (3):     ${{ needs.nested-guest-install.result }}"
+          echo "Windows Sanity:                     ${{ needs.windows-sanity.result }}"
+          echo "macOS Sanity:                       ${{ needs.macos-sanity.result }}"
+          echo "════════════════════════════════════════════════"
+          for result in \
+            "${{ needs.install-validate.result }}" \
+            "${{ needs.nested-simulation.result }}" \
+            "${{ needs.nested-guest-install.result }}" \
+            "${{ needs.windows-sanity.result }}" \
+            "${{ needs.macos-sanity.result }}"; do
+            if [ "$result" != "success" ]; then
+              echo "❌ A required EoSim installation or CLI smoke job failed or was skipped"
+              exit 1
+            fi
+          done
+          echo "✅ All EoSim installation and CLI smoke checks passed"
+
+  # ── qemu-test (was qemu-test.yml, "EoSim Platform CLI Validation") ────
+
+  # Was qemu-test.yml (job id `simulate`, renamed: simulation-test.yml had
+  # one too).
+  qemu-simulate:
+    name: EoSim run smoke check (${{ matrix.platform }})
+    if: github.event.schedule == '0 5 * * *' || inputs.only == 'qemu-test'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - x86_64-linux
+          - arm64-linux
+          - riscv64-linux
+          - stm32f4
+          - raspi4
+          - vexpress-a9
+          - sifive_u
+          - qemu-q35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install EoSim from source
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git /tmp/eosim
+          pip install -e /tmp/eosim
+      - name: Load platform registry
+        run: eosim list
+      - name: Exercise EoSim run command (${{ matrix.platform }})
+        run: |
+          echo "=== EoSim run-command smoke check: ${{ matrix.platform }} ==="
+          eosim run ${{ matrix.platform }} --headless --timeout 15
+          echo "${{ matrix.platform }}: eosim run exited successfully (execution may be a dry run)"
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p out
+          eosim info ${{ matrix.platform }} > out/${{ matrix.platform }}-info.txt 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eosim-validation-${{ matrix.platform }}
+          path: out/
+          retention-days: 7
+
+  # Was qemu-test.yml.
+  cross-platform-verify:
+    name: Cross-Platform Verify (${{ matrix.os }})
+    if: github.event.schedule == '0 5 * * *' || inputs.only == 'qemu-test'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install EoSim
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git "${{ runner.temp }}/eosim"
+          pip install -e "${{ runner.temp }}/eosim"
+      - name: Exercise EoSim registry and doctor commands
+        run: |
+          eosim list
+          eosim doctor
+
+  # Was qemu-test.yml (job id `sanity-gate`, renamed: eosim-sanity.yml had
+  # one too).
+  qemu-sanity-gate:
+    name: EoSim Platform Validation Gate
+    env:
+      EOSIM_VERSION: "3.0.1"
+    if: always() && (github.event.schedule == '0 5 * * *' || inputs.only == 'qemu-test')
+    needs: [qemu-simulate, cross-platform-verify]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Results
+        run: |
+          echo "════════════════════════════════════════════"
+          echo "  EoSim CLI Validation Results"
+          echo "════════════════════════════════════════════"
+          echo "Run-command smoke checks (8):  ${{ needs.qemu-simulate.result }}"
+          echo "Cross-Platform (Win/Lin/Mac):  ${{ needs.cross-platform-verify.result }}"
+          echo "════════════════════════════════════════════"
+          if [ "${{ needs.qemu-simulate.result }}" != "success" ]; then
+            echo "❌ EoSim run-command validation failed"; exit 1
+          fi
+          if [ "${{ needs.cross-platform-verify.result }}" != "success" ]; then
+            echo "❌ Cross-platform verification failed"; exit 1
+          fi
+          echo "✅ All EoSim CLI validation checks passed"
+
+  # ── simulation-test (was simulation-test.yml, "EoSim CLI Validation") ─
+
+  # Was simulation-test.yml.
+  simulate:
+    name: EoSim run smoke check (${{ matrix.platform }})
+    if: github.event.schedule == '0 3 * * *' || inputs.only == 'simulation-test'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - x86_64-linux
+          - arm64-linux
+          - riscv64-linux
+          - stm32f4
+          - raspi4
+          - esp32
+          - nrf52
+          - vexpress-a9
+          - sifive_u
+          - imx8m
+          - jetson-nano
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install EoSim from source
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git /tmp/eosim
+          pip install -e /tmp/eosim
+      - name: Load platform registry
+        run: eosim list
+      - name: Exercise EoSim run command
+        run: |
+          echo "=== EoSim run-command smoke check: ${{ matrix.platform }} ==="
+          eosim run ${{ matrix.platform }} --headless --timeout 15
+      - name: Collect artifacts
+        if: always()
+        run: |
+          mkdir -p out
+          eosim info ${{ matrix.platform }} > out/${{ matrix.platform }}-info.txt 2>&1 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eosim-validation-${{ matrix.platform }}
+          path: out/
+          retention-days: 7
+
+  # Was simulation-test.yml.
+  cross-platform:
+    name: Cross-Platform (${{ matrix.os }})
+    if: github.event.schedule == '0 3 * * *' || inputs.only == 'simulation-test'
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install EoSim
+        run: |
+          git clone --depth 1 --branch v${{ env.EOSIM_VERSION }} https://github.com/embeddedos-org/EoSim.git "${{ runner.temp }}/eosim"
+          pip install -e "${{ runner.temp }}/eosim"
+      - name: Exercise EoSim registry and doctor commands
+        run: |
+          eosim list
+          eosim doctor
+
+  # Was simulation-test.yml (job id `sanity-gate`, renamed: eosim-sanity.yml
+  # had one too).
+  simulation-sanity-gate:
+    name: EoSim CLI Validation Gate
+    env:
+      EOSIM_VERSION: "3.0.1"
+    runs-on: ubuntu-latest
+    needs: [simulate, cross-platform]
+    if: always() && (github.event.schedule == '0 3 * * *' || inputs.only == 'simulation-test')
+    steps:
+      - name: Results
+        run: |
+          echo "════════════════════════════════════════════"
+          echo "  EoSim CLI Validation Results — EIPC"
+          echo "════════════════════════════════════════════"
+          echo "Run-command smoke checks (11): ${{ needs.simulate.result }}"
+          echo "Cross-Platform (Win/Lin/Mac):  ${{ needs.cross-platform.result }}"
+          echo "════════════════════════════════════════════"
+          if [ "${{ needs.simulate.result }}" != "success" ]; then
+            echo "❌ EoSim run-command validation failed"; exit 1
+          fi
+          if [ "${{ needs.cross-platform.result }}" != "success" ]; then
+            echo "❌ Cross-platform validation failed"; exit 1
+          fi
+          echo "✅ All EoSim CLI validation checks passed"

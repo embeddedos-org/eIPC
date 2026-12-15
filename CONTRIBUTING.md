@@ -41,7 +41,9 @@ ctest --output-on-failure
 
 ## CI Requirements
 
-All pull requests must pass the following CI checks before merging:
+All pull requests must pass the following CI checks before merging. They run
+only after the pull request has an approving review; before that only the
+workflow guard (`ci.yml`) and the PR policy (`pr-policy.yml`) run.
 
 ### Required Status Checks
 
@@ -71,7 +73,7 @@ ctest --output-on-failure
 
 ### Nightly Regression (Informational)
 
-The nightly workflow runs additional checks not required for PRs but monitored for regressions:
+The nightly jobs in `scheduled.yml` run additional checks not required for PRs but monitored for regressions:
 
 - Full test suite with race detector on all 3 OS platforms
 - Fuzz testing for protocol codec and security components

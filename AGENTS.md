@@ -129,4 +129,8 @@ Follow [CONTRIBUTING.md](./CONTRIBUTING.md): conventional commits, the PR checkl
 See [SECURITY.md](./SECURITY.md): report vulnerabilities to security@embeddedos.org; do not open public issues for them.
 
 ### Review and automation
-PRs must pass CI (Build on ubuntu/windows/macos, plus CodeQL and Scorecard) and carry a linked same-repository issue enforced by .github/workflows/linked-issue.yml. Use the PR template single Closing issue section: Fixes #<same-repository issue number>. The project wiki is mirrored byte-for-byte under [docs/wiki/Home.md](./docs/wiki/Home.md).
+PRs must pass CI (Build on ubuntu/windows/macos, plus CodeQL and Scorecard) and carry a linked same-repository issue enforced by the `policy` job in .github/workflows/pr-policy.yml. Use the PR template single Closing issue section: Fixes #<same-repository issue number>. The project wiki is mirrored byte-for-byte under [docs/wiki/Home.md](./docs/wiki/Home.md).
+
+On pull requests, CI, CodeQL and the book build run only after an approving review; before that only the workflow guard and the PR policy run.
+
+- Do not add GitHub Actions workflow files. This repository may only have the workflow files listed in governance/workflows.json in embeddedos-org/.github (ci.yml, pr-policy.yml, codeql.yml, scorecard.yml, scheduled.yml, release.yml, docs.yml). Add a job to one of those files; CI's workflow-guard job fails on any other file.

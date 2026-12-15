@@ -1,19 +1,60 @@
 name: CI — eIPC
 
+# Every push and pull-request check for this repository lives in this file:
+# build, test, lint, cross-compile, and the workflow allowlist guard.
+# governance/workflows.json in embeddedos-org/.github limits this repository
+# to a fixed set of workflow files; add a job to an existing file instead of
+# adding a file.
+#
+# Pull requests get CI/CD only after review. On a pull request only the
+# workflow guard runs until the pull request has an approving review from a
+# maintainer or a trusted review bot (see reusable-approval-gate.yml in
+# embeddedos-org/.github); the approval itself (pull_request_review) then
+# starts the CI/CD jobs, and later pushes to an approved pull request run them
+# again. Pushes and tags are not gated.
+#
+# Pushes run only on master and on v* tags, as before. Pull requests are
+# accepted into any base branch so the workflow guard checks every pull
+# request; the build jobs still run only for pull requests into master, as
+# they did when this workflow's pull_request trigger had `branches: [master]`.
 on:
   push:
     branches: [master]
     tags: ["v*"]
   pull_request:
-    branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+
+concurrency:
+  # A review that is not an approval starts a run whose jobs all skip; give it
+  # its own group so it never cancels a CI run that is in progress.
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event_name == 'pull_request_review' && github.event.review.state != 'approved' && format('-review-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
+  # CI/CD gate: 'true' for every non-pull-request event, and for a pull
+  # request with an approving review.
+  approval:
+    if: github.event_name != 'pull_request_review' || github.event.review.state == 'approved'
+    # The gate reads the pull request's reviews; a called workflow cannot
+    # have more permissions than its caller grants.
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: embeddedos-org/.github/.github/workflows/reusable-approval-gate.yml@master
+
   # ── Build, vet, test ──────────────────────────────────────────────────
   # eIPC is a Go project (go.mod, cmd/, core/, transport/). This workflow
   # used to be a C++ template running `cmake -B build/host` against a
   # tree with no CMakeLists.txt, so it could never pass.
   test:
     name: Build & Test (${{ matrix.os }})
+    # Pull requests: into master only (was `pull_request: branches: [master]`).
+    needs: approval
+    if: >-
+      needs.approval.outputs.approved == 'true'
+      && (github.event.pull_request == null || github.event.pull_request.base.ref == 'master')
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -59,6 +100,10 @@ jobs:
   # `cmake` leaves BUILD_TESTING undefined, so ctest would find nothing.
   c-tests:
     name: C SDK tests (Debug)
+    needs: approval
+    if: >-
+      needs.approval.outputs.approved == 'true'
+      && (github.event.pull_request == null || github.event.pull_request.base.ref == 'master')
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +121,10 @@ jobs:
   cross:
     name: Cross-compile binaries
     runs-on: ubuntu-22.04
-    needs: test
+    needs: [approval, test]
+    if: >-
+      needs.approval.outputs.approved == 'true'
+      && (github.event.pull_request == null || github.event.pull_request.base.ref == 'master')
     steps:
       - uses: actions/checkout@v4
 
@@ -97,11 +145,13 @@ jobs:
           retention-days: 14
 
   # ── Release ───────────────────────────────────────────────────────────
+  # Stays in this file, not release.yml: it needs `test` and `cross`, which
+  # also run here for the same v* tag push.
   release:
     name: Create GitHub Release
     runs-on: ubuntu-22.04
-    needs: [test, cross]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [approval, test, cross]
+    if: needs.approval.outputs.approved == 'true' && (startsWith(github.ref, 'refs/tags/v'))
     steps:
       - uses: actions/checkout@v4
 
@@ -128,3 +178,10 @@ jobs:
           generate_release_notes: true
           draft: false
           prerelease: false
+
+  # Fails when .github/workflows/ holds a file that governance/workflows.json
+  # in embeddedos-org/.github does not allow.
+  workflow-guard:
+    # Runs on every event, including an approval: an approval can cancel the
+    # pull-request run that was still checking, so the review run checks again.
+    uses: embeddedos-org/.github/.github/workflows/reusable-workflow-guard.yml@master

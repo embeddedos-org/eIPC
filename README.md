@@ -165,7 +165,7 @@ are the real test suites.
 
 `mkdocs.yml` configures a MkDocs site for `docs/` with
 `site_url: https://embeddedos-org.github.io/eIPC/`. The current
-`deploy-pages.yml` workflow publishes the static product page in `docs/site/`
+`deploy` job in `docs.yml` publishes the static product page in `docs/site/`
 to GitHub Pages; there is no workflow that builds the MkDocs site.
 
 ## Contributing
