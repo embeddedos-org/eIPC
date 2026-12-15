@@ -1,0 +1,75 @@
+name: PR policy
+
+# Pull-request metadata checks: the linked-issue policy and reviewer
+# auto-assign. These are review-stage checks and run on every pull request,
+# approved or not.
+# governance/workflows.json in embeddedos-org/.github limits this repository
+# to a fixed set of workflow files; add a job to an existing file instead of
+# adding a file.
+#
+# Plain `pull_request`, not `pull_request_target`: since 2026-12-02 GitHub
+# blocks `pull_request_target` by default in public repositories without an
+# Actions event policy allowlisting it, and blocked runs end in
+# `startup_failure` with zero jobs (embeddedos-org/.github#29). Every run of
+# the linked-issue workflow had been failing that way. This policy needs no
+# secrets and no write token and never runs PR code -- read-only permissions,
+# grader pinned by SHA -- so `pull_request` is sufficient.
+# Tradeoff: a PR can edit this trigger file, so reviewers eyeball changes
+# under .github/workflows/; the grading logic stays pinned.
+#
+# Each source workflow had its own `permissions`, so they are set per job.
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+
+jobs:
+  # Was linked-issue.yml.
+  policy:
+    # `edited` fires on every body change, so two runs can be in flight for
+    # one pull request at once. They do not grade a body snapshot -- the
+    # policy takes only owner/name/number/author from the event payload and
+    # resolves the verdict from a live GraphQL query of
+    # `closingIssuesReferences` -- but the two runs still query at different
+    # moments, so the one that started earlier can answer from earlier state
+    # and publish it last. Keyed on the pull request number, so unrelated pull
+    # requests never cancel each other, with cancel-in-progress so the
+    # superseded run is withdrawn instead of overwriting a fresher verdict
+    # with an older one.
+    concurrency:
+      group: linked-issue-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    uses: embeddedos-org/.github/.github/workflows/linked-issue-policy.yml@9c70a2440f2cfca5551523fc0a18d7e77bf31ab3
+    with:
+      policy_ref: 9c70a2440f2cfca5551523fc0a18d7e77bf31ab3
+
+  # Was auto-assign.yml (which ran on `pull_request: types: [opened]` only).
+  assign:
+    # Skip the cases where assignment can never succeed, rather than failing:
+    #   * Fork PRs get a read-only GITHUB_TOKEN, so addAssignees returns 403
+    #     'Resource not accessible by integration' regardless of the
+    #     permissions granted below.
+    #   * Bot accounts such as dependabot[bot] are not assignable and return
+    #     403 Forbidden.
+    if: >-
+      github.event.action == 'opened'
+      && (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot')
+    permissions:
+      issues: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Assign PR to author
+        uses: actions/github-script@v7
+        with:
+          script: |
+            await github.rest.issues.addAssignees({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.payload.pull_request.number,
+              assignees: [context.payload.pull_request.user.login]
+            });
