@@ -25,6 +25,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   pull_request_review:
     types: [submitted]
+  # Lets a maintainer start CI/CD by hand (gh workflow run ci.yml --ref <branch>).
+  workflow_dispatch:
 
 concurrency:
   # A review that is not an approval starts a run whose jobs all skip; give it
@@ -151,7 +153,7 @@ jobs:
     name: Create GitHub Release
     runs-on: ubuntu-22.04
     needs: [approval, test, cross]
-    if: needs.approval.outputs.approved == 'true' && (startsWith(github.ref, 'refs/tags/v'))
+    if: needs.approval.outputs.approved == 'true' && (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
     steps:
       - uses: actions/checkout@v4
 
