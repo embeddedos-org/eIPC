@@ -55,9 +55,10 @@ type HeartbeatSender struct {
 	mu       sync.Mutex
 }
 
-// NewHeartbeatSender creates a heartbeat sender for the given endpoint.
+// NewHeartbeatSender creates a heartbeat sender for the given endpoint. A
+// non-positive interval uses the five-second default.
 func NewHeartbeatSender(endpoint Endpoint, config HeartbeatConfig) *HeartbeatSender {
-	if config.Interval == 0 {
+	if config.Interval <= 0 {
 		config.Interval = 5 * time.Second
 	}
 	return &HeartbeatSender{
