@@ -126,9 +126,12 @@ enforce this; both always sign on `Send`, so in-repo peers are unaffected.
 Keyless endpoints (nil/empty key) are unchanged by design: unsigned
 frames are still accepted there. A keyless endpoint is an unsecured
 endpoint, not a secured one with verification skipped — peers that need
-integrity must be moved to keyed endpoints. This change covers the Go
-core only; the C SDK server (`sdk/c/src/eipc_server.c`) still verifies
-HMAC only "if present" and is a recorded follow-up.
+integrity must be moved to keyed endpoints. The C SDK enforces the same
+contract: `eipc_server_receive` (`sdk/c/src/eipc_server.c`) and
+`eipc_client_receive` (`sdk/c/src/eipc_client.c`) reject an unsigned
+frame on a keyed endpoint with `EIPC_ERR_AUTH` before the header or
+payload is parsed. As in Go, a keyless C endpoint (`hmac_key_len == 0`)
+is unchanged.
 
 ### Identity binding in dispatch
 
