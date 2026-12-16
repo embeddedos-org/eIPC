@@ -257,6 +257,103 @@ static void test_recv_frame_rejects_one_byte_over_max_wire_length(void) {
     close(sv[1]);
     PASS("recv_frame_rejects_one_byte_over_max_wire_length");
 }
+
+/* ---- HMAC fail-closed regression tests (#97) ----
+ * A keyed endpoint must reject a frame whose sender omitted
+ * EIPC_FLAG_HMAC, mirroring the Go core's verifyFrameIntegrity.
+ * Before the fix, verification was gated on that sender-controlled
+ * flag, so the unsigned frames below were accepted. */
+
+static const char *hmac_test_key = "test-hmac-key-0123456789";
+
+static void send_test_frame(int fd, bool sign) {
+    eipc_header_t hdr;
+    eipc_frame_t frame;
+    char header_json[EIPC_MAX_HEADER];
+    size_t written = 0;
+
+    memset(&hdr, 0, sizeof(hdr));
+    strncpy(hdr.service_id, "peer", sizeof(hdr.service_id) - 1);
+    strncpy(hdr.request_id, "req-hmac", sizeof(hdr.request_id) - 1);
+    hdr.priority = EIPC_PRIORITY_P0;
+    assert(eipc_header_to_json(&hdr, header_json, sizeof(header_json),
+                               &written) == EIPC_OK);
+
+    memset(&frame, 0, sizeof(frame));
+    frame.version = EIPC_PROTOCOL_VER;
+    frame.msg_type = EIPC_MSG_ACK;
+    memcpy(frame.header, header_json, written);
+    frame.header_len = (uint32_t)written;
+    memcpy(frame.payload, "{}", 2);
+    frame.payload_len = 2;
+
+    if (sign) {
+        uint8_t signable[EIPC_FRAME_BUF_SIZE];
+        size_t signable_len;
+        frame.flags = EIPC_FLAG_HMAC;
+        signable_len = eipc_frame_signable_bytes(&frame, signable,
+                                                 sizeof(signable));
+        assert(signable_len > 0);
+        eipc_hmac_sign((const uint8_t *)hmac_test_key, strlen(hmac_test_key),
+                       signable, signable_len, frame.mac);
+    }
+    assert(eipc_transport_send_frame(fd, &frame) == EIPC_OK);
+}
+
+static void test_server_receive_rejects_unsigned_frame(void) {
+    int sv[2];
+    eipc_conn_t conn;
+    eipc_message_t msg;
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+
+    memset(&conn, 0, sizeof(conn));
+    conn.sock = sv[1];
+    memcpy(conn.hmac_key, hmac_test_key, strlen(hmac_test_key));
+    conn.hmac_key_len = (uint32_t)strlen(hmac_test_key);
+
+    /* Unsigned frame to a keyed server connection: rejected. */
+    send_test_frame(sv[0], false);
+    assert(eipc_server_receive(&conn, &msg) == EIPC_ERR_AUTH);
+
+    /* The same frame, signed with the endpoint's key: accepted. */
+    send_test_frame(sv[0], true);
+    assert(eipc_server_receive(&conn, &msg) == EIPC_OK);
+    assert(strcmp(msg.source, "peer") == 0);
+    assert(msg.payload_len == 2);
+
+    close(sv[0]);
+    close(sv[1]);
+    PASS("server_receive_rejects_unsigned_frame");
+}
+
+static void test_client_receive_rejects_unsigned_frame(void) {
+    int sv[2];
+    eipc_client_t client;
+    eipc_message_t msg;
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+
+    memset(&client, 0, sizeof(client));
+    assert(eipc_client_init(&client, "test-client") == EIPC_OK);
+    client.sock = sv[1];
+    client.connected = true;
+    memcpy(client.hmac_key, hmac_test_key, strlen(hmac_test_key));
+    client.hmac_key_len = (uint32_t)strlen(hmac_test_key);
+
+    /* Unsigned frame to a keyed client: rejected. */
+    send_test_frame(sv[0], false);
+    assert(eipc_client_receive(&client, &msg) == EIPC_ERR_AUTH);
+
+    /* The same frame, signed with the endpoint's key: accepted. */
+    send_test_frame(sv[0], true);
+    assert(eipc_client_receive(&client, &msg) == EIPC_OK);
+    assert(strcmp(msg.source, "peer") == 0);
+    assert(msg.payload_len == 2);
+
+    close(sv[0]);
+    close(sv[1]);
+    PASS("client_receive_rejects_unsigned_frame");
+}
+
 #endif /* !defined(_WIN32) */
 
 int main(void) {
@@ -275,8 +372,10 @@ int main(void) {
 #if !defined(_WIN32)
     test_recv_frame_accepts_max_wire_length();
     test_recv_frame_rejects_one_byte_over_max_wire_length();
+    test_server_receive_rejects_unsigned_frame();
+    test_client_receive_rejects_unsigned_frame();
 #else
-    printf("[SKIP] recv_frame wire-ceiling tests (POSIX socketpair only)\n");
+    printf("[SKIP] socketpair tests (POSIX only)\n");
 #endif
     printf("\n=== ALL %d TESTS PASSED ===\n", passed);
     return 0;
