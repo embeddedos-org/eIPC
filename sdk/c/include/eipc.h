@@ -51,6 +51,10 @@ eipc_status_t eipc_chat_request_from_json(const char *json, size_t json_len, eip
 eipc_status_t eipc_chat_response_to_json(const eipc_chat_response_t *resp, char *buf, size_t buf_size, size_t *written);
 eipc_status_t eipc_chat_response_from_json(const char *json, size_t json_len, eipc_chat_response_t *resp);
 
+/* Escape a C string for safe embedding in a JSON string value.
+ * Returns the number of bytes written to dst (excluding the NUL terminator). */
+size_t eipc_json_escape(const char *src, char *dst, size_t dst_size);
+
 /* â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
  *  Transport (TCP + Unix socket, length-prefixed framing)
  * â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â• */

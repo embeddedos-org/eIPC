@@ -159,6 +159,39 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* Regression: eipc_client_send_complete() used raw snprintf %s for prompt
+ * and session_id.  Verify eipc_json_escape() (now public) handles the
+ * characters that would break JSON. */
+static int test_json_escape_special_chars(void) {
+    char dst[256];
+    size_t n;
+
+    /* Quotes and backslashes must be escaped */
+    n = eipc_json_escape("say \"hello\" C:\\tmp", dst, sizeof(dst));
+    ASSERT(n > 0, "escape returned nonzero length");
+    ASSERT(strcmp(dst, "say \\\"hello\\\" C:\\\\tmp") == 0, "quotes and backslashes escaped");
+
+    /* Newlines and tabs */
+    n = eipc_json_escape("line1\nline2\ttab", dst, sizeof(dst));
+    ASSERT(strcmp(dst, "line1\\nline2\\ttab") == 0, "newline and tab escaped");
+
+    /* Carriage return */
+    n = eipc_json_escape("cr\rhere", dst, sizeof(dst));
+    ASSERT(strcmp(dst, "cr\\rhere") == 0, "carriage return escaped");
+
+    /* Empty string */
+    n = eipc_json_escape("", dst, sizeof(dst));
+    ASSERT(n == 0, "empty string returns 0");
+    ASSERT(dst[0] == '\0', "empty string NUL-terminated");
+
+    /* NULL src */
+    n = eipc_json_escape(NULL, dst, sizeof(dst));
+    ASSERT(n == 0, "NULL src returns 0");
+
+    (void)n;
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +200,7 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_json_escape_special_chars);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }
