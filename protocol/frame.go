@@ -22,6 +22,9 @@ var (
 	ErrBadMagic      = errors.New("eipc: invalid magic bytes")
 	ErrBadVersion    = errors.New("eipc: unsupported protocol version")
 	ErrFrameTooLarge = errors.New("eipc: frame exceeds maximum size")
+	// ErrBadMAC is returned by Encode when FlagHMAC is set but MAC is not
+	// exactly MACSize bytes.
+	ErrBadMAC = errors.New("eipc: FlagHMAC set but MAC is not MACSize bytes")
 )
 
 // Frame flags
@@ -53,6 +56,12 @@ func (f *Frame) Encode(w io.Writer) error {
 	if uint64(len(f.Header))+uint64(len(f.Payload)) > uint64(MaxFrameSize) {
 		return ErrFrameTooLarge
 	}
+	// Decode reads MACSize bytes whenever FlagHMAC is set, so writing the
+	// flag without a full MAC would make the reader consume the start of the
+	// next frame. Refuse before anything is written.
+	if f.Flags&FlagHMAC != 0 && len(f.MAC) != MACSize {
+		return ErrBadMAC
+	}
 
 	buf := make([]byte, FrameFixedSize)
 	binary.BigEndian.PutUint32(buf[0:4], MagicBytes)
@@ -71,7 +80,7 @@ func (f *Frame) Encode(w io.Writer) error {
 	if _, err := w.Write(f.Payload); err != nil {
 		return fmt.Errorf("write payload: %w", err)
 	}
-	if f.Flags&FlagHMAC != 0 && len(f.MAC) == MACSize {
+	if f.Flags&FlagHMAC != 0 {
 		if _, err := w.Write(f.MAC); err != nil {
 			return fmt.Errorf("write mac: %w", err)
 		}
