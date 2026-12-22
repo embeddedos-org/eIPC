@@ -6,6 +6,7 @@
 package unix
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -107,4 +108,32 @@ func TestDialAndAccept(t *testing.T) {
 	}
 	conn.Close()
 	<-doneCh
+}
+
+// Listen on a transport that is already listening must not leak the
+// previous listener: before the fix the old socket stayed open, still
+// accepting connections, with nothing left able to close it.
+func TestListenTwiceClosesPreviousListener(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.sock")
+	second := filepath.Join(dir, "second.sock")
+
+	tr := New()
+	if err := tr.Listen(first); err != nil {
+		t.Fatalf("first Listen: %v", err)
+	}
+	if err := tr.Listen(second); err != nil {
+		t.Fatalf("second Listen: %v", err)
+	}
+	defer tr.Close()
+
+	if got := tr.Addr(); got != second {
+		t.Fatalf("Addr after second Listen = %q, want %q", got, second)
+	}
+
+	conn, err := net.Dial("unix", first)
+	if err == nil {
+		conn.Close()
+		t.Fatalf("first listener %s is still open after the second Listen", first)
+	}
 }
