@@ -78,6 +78,22 @@ func TestDefaults(t *testing.T) {
 	}
 }
 
+func TestNegativeDurationsUseDefaults(t *testing.T) {
+	for _, d := range []time.Duration{-1, -time.Second, -time.Hour} {
+		svc := NewService(d, d)
+		if svc.Interval() != 5*time.Second {
+			t.Errorf("NewService(%v, %v): expected default 5s interval, got %v", d, d, svc.Interval())
+		}
+		svc.RecordHeartbeat("eni.min", "ready")
+		if !svc.IsAlive("eni.min") {
+			t.Errorf("NewService(%v, %v): peer heard just now reported dead", d, d)
+		}
+		if live := svc.LivePeers(); len(live) != 1 {
+			t.Errorf("NewService(%v, %v): expected 1 live peer, got %d", d, d, len(live))
+		}
+	}
+}
+
 func TestHeartbeatUpdate(t *testing.T) {
 	svc := NewService(5*time.Second, 15*time.Second)
 	svc.RecordHeartbeat("eni.min", "starting")
