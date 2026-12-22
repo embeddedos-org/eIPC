@@ -226,6 +226,95 @@ done:
     return di;
 }
 
+/* ---------- Bounded Output Helper ----------
+ * Appends to buf the way one snprintf(buf, size, ...) call would fill it:
+ * at most size - 1 bytes, then a NUL. full is set as soon as a byte does
+ * not fit, which is exactly when snprintf's return value would reach size.
+ * The chat encoders use it to write escaped fields straight into the
+ * caller's buffer instead of escaping into 8 KB stack buffers first and
+ * copying them again with snprintf. size must be at least 1. */
+
+typedef struct {
+    char  *buf;
+    size_t size;
+    size_t len;
+    int    full;
+} json_out_t;
+
+static void out_bytes(json_out_t *o, const char *s, size_t n) {
+    size_t room;
+
+    if (o->full) return;
+    room = o->size - 1 - o->len;
+    if (n > room) {
+        memcpy(o->buf + o->len, s, room);
+        o->len += room;
+        o->full = 1;
+        return;
+    }
+    memcpy(o->buf + o->len, s, n);
+    o->len += n;
+}
+
+#define out_lit(o, lit) out_bytes((o), (lit), sizeof(lit) - 1)
+
+/* For each byte json_escape() escapes, the character written after the
+ * backslash; 0 for bytes it copies unchanged. */
+static const char json_escape_char[256] = {
+    ['"'] = '"', ['\\'] = '\\', ['\n'] = 'n', ['\r'] = 'r', ['\t'] = 't',
+};
+
+/* Append src escaped exactly as json_escape(src, tmp, cap) would write it
+ * into a cap-byte buffer, including where that stops early. */
+static void out_escaped(json_out_t *o, const char *src, size_t cap) {
+    char *dst;
+    size_t room, di = 0;
+
+    if (o->full) return;
+    dst = o->buf + o->len;
+    room = o->size - 1 - o->len;
+    while (*src && di < cap - 1) {
+        char e = json_escape_char[(unsigned char)*src];
+
+        if (e == 0) {
+            if (di == room) { o->full = 1; break; }
+            dst[di++] = *src;
+        } else {
+            if (di + 2 >= cap) break;
+            if (di == room) { o->full = 1; break; }
+            dst[di++] = '\\';
+            if (di == room) { o->full = 1; break; }
+            dst[di++] = e;
+        }
+        src++;
+    }
+    o->len += di;
+}
+
+/* Append v as "%d" prints it. */
+static void out_int(json_out_t *o, int v) {
+    char tmp[16];
+    size_t i = sizeof(tmp);
+    unsigned int u = (v < 0) ? 0u - (unsigned int)v : (unsigned int)v;
+
+    do {
+        tmp[--i] = (char)('0' + (u % 10u));
+        u /= 10u;
+    } while (u != 0);
+    if (v < 0)
+        tmp[--i] = '-';
+    out_bytes(o, tmp + i, sizeof(tmp) - i);
+}
+
+/* NUL-terminate and report: EIPC_ERR_FRAME_TOO_LARGE when the output did
+ * not fit, leaving buf as snprintf leaves it (cut to size - 1 bytes). */
+static eipc_status_t out_finish(json_out_t *o, size_t *written) {
+    o->buf[o->len] = '\0';
+    if (o->full) return EIPC_ERR_FRAME_TOO_LARGE;
+    *written = o->len;
+    return EIPC_OK;
+}
+
 /* ---------- Header JSON ---------- */
 
 eipc_status_t eipc_header_to_json(const eipc_header_t *hdr,
@@ -265,26 +354,25 @@ eipc_status_t eipc_header_to_json(const eipc_header_t *hdr,
 
 eipc_status_t eipc_chat_request_to_json(const eipc_chat_request_t *req,
                                         char *buf, size_t buf_size, size_t *written) {
-    int n;
-    char escaped_prompt[EIPC_MAX_PAYLOAD * 2];
-    char escaped_session[EIPC_SESSION_ID_MAX * 2];
-    char escaped_model[128];
+    json_out_t o;
 
     if (!req || !buf || !written) return EIPC_ERR_INVALID;
+    if (buf_size == 0) return EIPC_ERR_FRAME_TOO_LARGE;
 
-    json_escape(req->session_id, escaped_session, sizeof(escaped_session));
-    json_escape(req->user_prompt, escaped_prompt, sizeof(escaped_prompt));
-    json_escape(req->model, escaped_model, sizeof(escaped_model));
-
-    n = snprintf(buf, buf_size,
-        "{\"session_id\":\"%s\","
-        "\"user_prompt\":\"%s\","
-        "\"model\":\"%s\","
-        "\"max_tokens\":%d}",
-        escaped_session, escaped_prompt, escaped_model, req->max_tokens);
-    if (n < 0 || (size_t)n >= buf_size) return EIPC_ERR_FRAME_TOO_LARGE;
-    *written = (size_t)n;
-    return EIPC_OK;
+    o.buf = buf;
+    o.size = buf_size;
+    o.len = 0;
+    o.full = 0;
+    out_lit(&o, "{\"session_id\":\"");
+    out_escaped(&o, req->session_id, EIPC_SESSION_ID_MAX * 2);
+    out_lit(&o, "\",\"user_prompt\":\"");
+    out_escaped(&o, req->user_prompt, EIPC_MAX_PAYLOAD * 2);
+    out_lit(&o, "\",\"model\":\"");
+    out_escaped(&o, req->model, 128);
+    out_lit(&o, "\",\"max_tokens\":");
+    out_int(&o, req->max_tokens);
+    out_lit(&o, "}");
+    return out_finish(&o, written);
 }
 
 eipc_status_t eipc_chat_request_from_json(const char *json, size_t json_len,
@@ -304,26 +392,25 @@ eipc_status_t eipc_chat_request_from_json(const char *json, size_t json_len,
 
 eipc_status_t eipc_chat_response_to_json(const eipc_chat_response_t *resp,
                                          char *buf, size_t buf_size, size_t *written) {
-    int n;
-    char escaped_session[EIPC_SESSION_ID_MAX * 2];
-    char escaped_response[EIPC_MAX_PAYLOAD * 2];
-    char escaped_model[128];
+    json_out_t o;
 
     if (!resp || !buf || !written) return EIPC_ERR_INVALID;
+    if (buf_size == 0) return EIPC_ERR_FRAME_TOO_LARGE;
 
-    json_escape(resp->session_id, escaped_session, sizeof(escaped_session));
-    json_escape(resp->response, escaped_response, sizeof(escaped_response));
-    json_escape(resp->model, escaped_model, sizeof(escaped_model));
-
-    n = snprintf(buf, buf_size,
-        "{\"session_id\":\"%s\","
-        "\"response\":\"%s\","
-        "\"model\":\"%s\","
-        "\"tokens_used\":%d}",
-        escaped_session, escaped_response, escaped_model, resp->tokens_used);
-    if (n < 0 || (size_t)n >= buf_size) return EIPC_ERR_FRAME_TOO_LARGE;
-    *written = (size_t)n;
-    return EIPC_OK;
+    o.buf = buf;
+    o.size = buf_size;
+    o.len = 0;
+    o.full = 0;
+    out_lit(&o, "{\"session_id\":\"");
+    out_escaped(&o, resp->session_id, EIPC_SESSION_ID_MAX * 2);
+    out_lit(&o, "\",\"response\":\"");
+    out_escaped(&o, resp->response, EIPC_MAX_PAYLOAD * 2);
+    out_lit(&o, "\",\"model\":\"");
+    out_escaped(&o, resp->model, 128);
+    out_lit(&o, "\",\"tokens_used\":");
+    out_int(&o, resp->tokens_used);
+    out_lit(&o, "}");
+    return out_finish(&o, written);
 }
 
 eipc_status_t eipc_chat_response_from_json(const char *json, size_t json_len,
