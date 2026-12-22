@@ -5,6 +5,7 @@ package protocol_test
 
 import (
 	"errors"
+	"fmt"
 	"math/rand"
 	"testing"
 
@@ -159,6 +160,53 @@ func TestTensorRegistryPropertyFreedSpansReusable(t *testing.T) {
 				t.Fatalf("step %d: register span at %d: %v", step, offset, err)
 			}
 			live[offset] = size
+		}
+	}
+}
+
+// The overlap error names the first intersecting live span in
+// registration order. A reference model keeps spans in that order
+// and scans them linearly; after random Register/Deregister traffic
+// every refused Register must report exactly the model's span.
+func TestTensorRegistryPropertyOverlapErrorText(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261222))
+	r := protocol.NewTensorRegistry()
+	var model []modelSpan // registration order
+
+	for step := 0; step < 5000; step++ {
+		offset := uint64(rng.Intn(256)) * 4
+		if rng.Intn(3) == 0 {
+			want := false
+			for i, s := range model {
+				if s.offset == offset {
+					model = append(model[:i], model[i+1:]...)
+					want = true
+					break
+				}
+			}
+			if got := r.Deregister("seg", offset); got != want {
+				t.Fatalf("step %d: Deregister(%d) = %v, want %v", step, offset, got, want)
+			}
+			continue
+		}
+		size := uint64(rng.Intn(48)+1) * 4
+		candidate := modelSpan{offset: offset, size: size}
+		wantErr := ""
+		for _, s := range model {
+			if spansOverlap(candidate, s) {
+				wantErr = fmt.Sprintf("%v: [%d, %d) intersects live span [%d, %d) in segment %q",
+					protocol.ErrTensorOverlap, offset, offset+size, s.offset, s.offset+s.size, "seg")
+				break
+			}
+		}
+		err := r.Register(registryDescriptor("seg", offset, size))
+		switch {
+		case wantErr == "" && err != nil:
+			t.Fatalf("step %d: Register [%d, %d) = %v, want nil", step, offset, offset+size, err)
+		case wantErr != "" && (err == nil || err.Error() != wantErr):
+			t.Fatalf("step %d: Register [%d, %d) = %v, want %q", step, offset, offset+size, err, wantErr)
+		case wantErr == "":
+			model = append(model, candidate)
 		}
 	}
 }
