@@ -4,6 +4,7 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sync"
@@ -79,13 +80,18 @@ func (h *HeartbeatSender) Start() {
 			case <-h.stopCh:
 				return
 			case <-ticker.C:
+				// encoding/json escapes a ServiceID containing a quote,
+				// backslash or control character, so it cannot produce
+				// invalid JSON or inject fields. Marshalling a struct of
+				// two strings cannot fail, so the error is not checked.
+				payload, _ := json.Marshal(HeartbeatEvent{Service: h.config.ServiceID, Status: "alive"})
 				msg := Message{
 					Version:   ProtocolVersion,
 					Type:      TypeHeartbeat,
 					Source:    h.config.ServiceID,
 					Timestamp: time.Now().UTC(),
 					Priority:  PriorityP3,
-					Payload:   []byte(fmt.Sprintf(`{"service":"%s","status":"alive"}`, h.config.ServiceID)),
+					Payload:   payload,
 				}
 				if err := h.endpoint.Send(msg); err != nil {
 					fmt.Printf("heartbeat send failed: %v\n", err)
