@@ -4,6 +4,7 @@
 package audit
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -53,21 +54,37 @@ func NewFileLogger(path string) (*FileLogger, error) {
 	return &FileLogger{writer: w}, nil
 }
 
+// lineBufPool holds buffers used to encode one audit line each.
+var lineBufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+// maxPooledLineBuf bounds the capacity of buffers returned to
+// lineBufPool, so one unusually large entry is not retained forever.
+const maxPooledLineBuf = 64 << 10
+
 // Log writes an audit entry as a JSON line.
 func (l *FileLogger) Log(entry Entry) error {
 	if entry.Timestamp == "" {
 		entry.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
-	data, err := json.Marshal(entry)
-	if err != nil {
+	// json.Encoder escapes HTML like json.Marshal and appends '\n', so
+	// the line is byte-for-byte json.Marshal(entry) + "\n", built in a
+	// single reused buffer instead of a fresh slice plus a grow.
+	buf := lineBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledLineBuf {
+			lineBufPool.Put(buf)
+		}
+	}()
+	if err := json.NewEncoder(buf).Encode(entry); err != nil {
 		return fmt.Errorf("marshal audit entry: %w", err)
 	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if _, err := l.writer.Write(append(data, '\n')); err != nil {
+	if _, err := l.writer.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("write audit entry: %w", err)
 	}
 	return nil
