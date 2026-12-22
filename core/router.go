@@ -4,7 +4,8 @@
 package core
 
 import (
-	"container/heap"
+	"cmp"
+	"slices"
 	"sync"
 )
 
@@ -76,17 +77,22 @@ func (r *Router) DispatchBatchFor(messages []Message, peer *AuthenticatedPeer) [
 }
 
 func (r *Router) dispatchBatch(messages []Message, dispatch func(Message) (*Message, error)) []DispatchResult {
-	pq := make(priorityQueue, len(messages))
+	// Snapshot the batch (one allocation for all messages) so what is
+	// dispatched does not change if a handler rewrites the caller's
+	// slice, then order it by priority. The sort is stable, so messages
+	// in the same priority lane keep their batch order.
+	items := make([]priorityItem, len(messages))
 	for i, msg := range messages {
-		pq[i] = &priorityItem{msg: msg, index: i}
+		items[i] = priorityItem{msg: msg, index: i}
 	}
-	heap.Init(&pq)
+	slices.SortStableFunc(items, func(a, b priorityItem) int {
+		return cmp.Compare(a.msg.Priority, b.msg.Priority)
+	})
 
 	results := make([]DispatchResult, len(messages))
-	for pq.Len() > 0 {
-		item := heap.Pop(&pq).(*priorityItem)
-		resp, err := dispatch(item.msg)
-		results[item.index] = DispatchResult{Response: resp, Err: err}
+	for i := range items {
+		resp, err := dispatch(items[i].msg)
+		results[items[i].index] = DispatchResult{Response: resp, Err: err}
 	}
 	return results
 }
@@ -97,40 +103,8 @@ type DispatchResult struct {
 	Err      error
 }
 
-// Priority queue implementation for priority-lane dispatch.
-
+// priorityItem is a batch message and its position in the batch.
 type priorityItem struct {
 	msg   Message
 	index int
-}
-
-type priorityQueue []*priorityItem
-
-func (pq priorityQueue) Len() int { return len(pq) }
-
-// Less orders by priority (lower value = higher priority), then by position
-// in the batch. container/heap is not stable, so without the second key
-// messages that share a priority lane come out in an arbitrary order.
-func (pq priorityQueue) Less(i, j int) bool {
-	if pq[i].msg.Priority != pq[j].msg.Priority {
-		return pq[i].msg.Priority < pq[j].msg.Priority
-	}
-	return pq[i].index < pq[j].index
-}
-
-func (pq priorityQueue) Swap(i, j int) {
-	pq[i], pq[j] = pq[j], pq[i]
-}
-
-func (pq *priorityQueue) Push(x interface{}) {
-	*pq = append(*pq, x.(*priorityItem))
-}
-
-func (pq *priorityQueue) Pop() interface{} {
-	old := *pq
-	n := len(old)
-	item := old[n-1]
-	old[n-1] = nil
-	*pq = old[:n-1]
-	return item
 }
