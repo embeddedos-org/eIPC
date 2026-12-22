@@ -136,3 +136,30 @@ func TestTrackerSequentialUsage(t *testing.T) {
 		}
 	}
 }
+
+// TestTrackerNonPositiveWindowUsesDefault is a regression test: a
+// negative window size used to convert to a window of about 2^64, so no
+// sequence number was ever too old and cleanup never removed anything.
+func TestTrackerNonPositiveWindowUsesDefault(t *testing.T) {
+	for _, windowSize := range []int{0, -1, -128} {
+		tr := NewTracker(windowSize)
+		for i := uint64(1); i <= 1000; i++ {
+			if err := tr.Check(i); err != nil {
+				t.Fatalf("NewTracker(%d): Check(%d) should pass: %v", windowSize, i, err)
+			}
+		}
+		// 4000 was never seen, but it is far older than the default window behind 5000.
+		if err := tr.Check(5000); err != nil {
+			t.Fatalf("NewTracker(%d): Check(5000) should pass: %v", windowSize, err)
+		}
+		if err := tr.Check(4000); err != ErrReplay {
+			t.Errorf("NewTracker(%d): Check(4000) = %v, want ErrReplay (older than the default window)", windowSize, err)
+		}
+		tr.mu.Lock()
+		n := len(tr.seen)
+		tr.mu.Unlock()
+		if n > defaultWindowSize+1 {
+			t.Errorf("NewTracker(%d): tracking %d sequence numbers, want at most %d", windowSize, n, defaultWindowSize+1)
+		}
+	}
+}
