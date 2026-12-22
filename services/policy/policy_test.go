@@ -139,3 +139,25 @@ func TestPolicyRemoveRule(t *testing.T) {
 		t.Error("expected denied after removal (default deny)")
 	}
 }
+
+// A rule whose Verdict is not one of the defined values must be denied
+// consistently: Evaluate used to fall through its switch and return
+// Allowed=false together with Verdict=VerdictAllow (the zero value) and
+// an empty Reason, so a caller that branches on Verdict let it through.
+func TestPolicyUnknownVerdictDenies(t *testing.T) {
+	e := NewEngine(false, nil)
+	if err := e.AddRule(Rule{Action: "system:reboot", Verdict: Verdict(42)}); err != nil {
+		t.Fatalf("AddRule: %v", err)
+	}
+
+	result := e.Evaluate(Request{Action: "system:reboot", Source: "eni.min"})
+	if result.Allowed {
+		t.Error("expected denied for unknown verdict, got allowed")
+	}
+	if result.Verdict != VerdictDeny {
+		t.Errorf("expected VerdictDeny for unknown verdict, got %d", result.Verdict)
+	}
+	if result.Reason == "" {
+		t.Error("expected a reason for the denial, got empty")
+	}
+}

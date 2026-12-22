@@ -139,6 +139,13 @@ func (e *Engine) Evaluate(req Request) Result {
 			result.Allowed = false
 			result.Verdict = VerdictConfirm
 			result.Reason = "requires operator confirmation"
+		default:
+			// Fail closed on a verdict this engine does not know. Without
+			// this case the result kept the zero Verdict (VerdictAllow)
+			// next to Allowed=false, with no reason.
+			result.Allowed = false
+			result.Verdict = VerdictDeny
+			result.Reason = fmt.Sprintf("unknown verdict %d for action %q, denied", rule.Verdict, req.Action)
 		}
 	}
 
