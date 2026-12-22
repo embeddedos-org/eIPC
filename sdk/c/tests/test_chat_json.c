@@ -159,6 +159,45 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* eipc_tool_request_to_json() builds the args object in a 2048-byte stack
+ * buffer. When the arguments filled it to exactly 2047 bytes, the closing
+ * '}' went into the last byte and the terminating NUL one past the end of
+ * the buffer. That size must be reported as EIPC_ERR_BUFFER; one byte less
+ * still fits and is encoded in full. */
+static int test_tool_request_args_buffer_boundary(void) {
+    static eipc_tool_request_t req;
+    static char json[8192], want[8192];
+    size_t written = 0, pos = 0;
+    int i;
+
+    /* "{" + 8 x "\"kN\":\"v...\"" + 7 commas: 1 + 8 * 7 + 7 = 64 bytes plus
+     * the values. Seven 255-byte values and one of 197 bytes make the args
+     * object 2047 bytes long with its closing brace (2046 before it). */
+    memset(&req, 0, sizeof(req));
+    strcpy(req.tool, "t");
+    req.arg_count = 8;
+    for (i = 0; i < 8; i++) {
+        snprintf(req.args[i].key, sizeof(req.args[i].key), "k%d", i);
+        memset(req.args[i].value, 'v', i < 7 ? 255 : 197);
+    }
+    pos += (size_t)sprintf(want + pos, "{\"tool\":\"t\",\"args\":{");
+    for (i = 0; i < 8; i++)
+        pos += (size_t)sprintf(want + pos, "%s\"k%d\":\"%s\"", i ? "," : "", i, req.args[i].value);
+    pos += (size_t)sprintf(want + pos, "},\"permission\":\"\"}");
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK,
+           "args of 2047 bytes fit");
+    ASSERT(written == pos && strcmp(json, want) == 0, "args of 2047 bytes encoded in full");
+
+    /* One byte more: the closing brace would be the 2048th byte and the NUL
+     * would land past the buffer. */
+    memset(req.args[7].value, 'v', 198);
+    written = 12345;
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_ERR_BUFFER,
+           "args of 2048 bytes rejected");
+    ASSERT(written == 12345, "written untouched on error");
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +206,7 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_tool_request_args_buffer_boundary);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }
