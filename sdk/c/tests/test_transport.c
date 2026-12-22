@@ -17,6 +17,8 @@
 #include <sys/types.h>
 #include <pthread.h>
 #include <unistd.h>
+#else
+#include <ws2tcpip.h>
 #endif
 
 static int passed = 0;
@@ -158,6 +160,116 @@ static void test_wire_ceiling_constants(void) {
            EIPC_MAX_FRAME + EIPC_FRAME_FIXED_SIZE + EIPC_MAC_SIZE);
     assert(EIPC_MAX_WIRE_FRAME == 1048624);
     PASS("wire_ceiling_constants");
+}
+
+/* ---- Wire bytes of eipc_transport_send_frame ----
+ * A connected stream pair that works on every platform the SDK builds for:
+ * socketpair() on POSIX, a 127.0.0.1 TCP connection (made with the SDK's
+ * own listen/connect/accept) on Windows, which has no socketpair(). */
+static void make_stream_pair(eipc_socket_t sv[2]) {
+#if !defined(_WIN32)
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    sv[0] = fds[0];
+    sv[1] = fds[1];
+#else
+    eipc_socket_t ls;
+    struct sockaddr_in addr;
+    int addr_len = (int)sizeof(addr);
+    char address[64];
+    assert(eipc_transport_listen(&ls, "127.0.0.1:0") == EIPC_OK);
+    memset(&addr, 0, sizeof(addr));
+    assert(getsockname(ls, (struct sockaddr *)&addr, &addr_len) == 0);
+    snprintf(address, sizeof(address), "127.0.0.1:%u",
+             (unsigned)ntohs(addr.sin_port));
+    assert(eipc_transport_connect(&sv[0], address) == EIPC_OK);
+    assert(eipc_transport_accept(ls, &sv[1], NULL, 0) == EIPC_OK);
+    eipc_transport_close(ls);
+#endif
+}
+
+static void recv_exact(eipc_socket_t s, uint8_t *buf, size_t len) {
+    size_t got = 0;
+    while (got < len) {
+        int n = recv(s, (char *)(buf + got), (int)(len - got), 0);
+        assert(n > 0);
+        got += (size_t)n;
+    }
+}
+
+/* After the sender is closed, the receiver must see end-of-stream: no
+ * bytes beyond what the test already read. */
+static void assert_stream_drained(eipc_socket_t s) {
+    uint8_t extra;
+    assert(recv(s, (char *)&extra, 1, 0) == 0);
+}
+
+static void make_signed_frame(eipc_frame_t *frame) {
+    const char *hdr = "{\"service_id\":\"wire\"}";
+    size_t i;
+    memset(frame, 0, sizeof(*frame));
+    frame->version = EIPC_PROTOCOL_VER;
+    frame->msg_type = EIPC_MSG_INTENT;
+    frame->flags = EIPC_FLAG_HMAC;
+    memcpy(frame->header, hdr, strlen(hdr));
+    frame->header_len = (uint32_t)strlen(hdr);
+    for (i = 0; i < 1000; i++)
+        frame->payload[i] = (uint8_t)(i * 7 + 1);
+    frame->payload_len = 1000;
+    for (i = 0; i < EIPC_MAC_SIZE; i++)
+        frame->mac[i] = (uint8_t)(0xA0 + i);
+}
+
+/* The bytes on the wire are exactly a 4-byte big-endian length followed by
+ * eipc_frame_encode() output, and nothing else. */
+static void test_send_frame_wire_bytes(void) {
+    eipc_socket_t sv[2];
+    eipc_frame_t frame;
+    uint8_t expected[EIPC_FRAME_BUF_SIZE + 4];
+    uint8_t got[EIPC_FRAME_BUF_SIZE + 4];
+    size_t enc_len = 0;
+
+    make_signed_frame(&frame);
+    assert(eipc_frame_encode(&frame, expected + 4, EIPC_FRAME_BUF_SIZE,
+                             &enc_len) == EIPC_OK);
+    expected[0] = (uint8_t)(enc_len >> 24);
+    expected[1] = (uint8_t)(enc_len >> 16);
+    expected[2] = (uint8_t)(enc_len >> 8);
+    expected[3] = (uint8_t)enc_len;
+
+    make_stream_pair(sv);
+    assert(eipc_transport_send_frame(sv[0], &frame) == EIPC_OK);
+    eipc_transport_close(sv[0]);
+    recv_exact(sv[1], got, enc_len + 4);
+    assert(memcmp(got, expected, enc_len + 4) == 0);
+    assert_stream_drained(sv[1]);
+    eipc_transport_close(sv[1]);
+    PASS("send_frame_wire_bytes");
+}
+
+/* A frame eipc_frame_encode() rejects fails with the encoder's error and
+ * writes nothing at all (not even the length prefix). */
+static void test_send_frame_encode_error_writes_nothing(void) {
+    eipc_socket_t sv[2];
+    eipc_frame_t frame;
+
+    make_signed_frame(&frame);
+    frame.header_len = EIPC_MAX_HEADER + 1;
+    make_stream_pair(sv);
+    assert(eipc_transport_send_frame(sv[0], &frame) == EIPC_ERR_FRAME_TOO_LARGE);
+    assert(eipc_transport_send_frame(sv[0], NULL) == EIPC_ERR_INVALID);
+    eipc_transport_close(sv[0]);
+    assert_stream_drained(sv[1]);
+    eipc_transport_close(sv[1]);
+    PASS("send_frame_encode_error_writes_nothing");
+}
+
+/* A failed write is reported as EIPC_ERR_IO. */
+static void test_send_frame_io_error(void) {
+    eipc_frame_t frame;
+    make_signed_frame(&frame);
+    assert(eipc_transport_send_frame(EIPC_INVALID_SOCKET, &frame) == EIPC_ERR_IO);
+    PASS("send_frame_io_error");
 }
 
 #if !defined(_WIN32)
@@ -369,6 +481,9 @@ int main(void) {
     test_kv_struct_sizes();
     test_transport_constants();
     test_wire_ceiling_constants();
+    test_send_frame_wire_bytes();
+    test_send_frame_encode_error_writes_nothing();
+    test_send_frame_io_error();
 #if !defined(_WIN32)
     test_recv_frame_accepts_max_wire_length();
     test_recv_frame_rejects_one_byte_over_max_wire_length();
