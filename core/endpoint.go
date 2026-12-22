@@ -74,7 +74,7 @@ func (e *ClientEndpoint) Send(msg Message) error {
 		Payload: msg.Payload,
 	}
 
-	frame.MAC = integrity.Sign(e.hmacKey, frame.SignableBytes())
+	frame.MAC = integrity.SignParts(e.hmacKey, frame.SignableParts()...)
 
 	return e.conn.Send(frame)
 }
@@ -209,7 +209,7 @@ func verifyFrameIntegrity(hmacKey []byte, frame *protocol.Frame) error {
 	if len(hmacKey) > 0 && frame.Flags&protocol.FlagHMAC == 0 {
 		return ErrIntegrity
 	}
-	if frame.Flags&protocol.FlagHMAC != 0 && !integrity.Verify(hmacKey, frame.SignableBytes(), frame.MAC) {
+	if frame.Flags&protocol.FlagHMAC != 0 && !integrity.VerifyParts(hmacKey, frame.MAC, frame.SignableParts()...) {
 		return ErrIntegrity
 	}
 	return nil
@@ -254,7 +254,7 @@ func (e *ServerEndpoint) Send(msg Message) error {
 		Payload: msg.Payload,
 	}
 
-	frame.MAC = integrity.Sign(e.hmacKey, frame.SignableBytes())
+	frame.MAC = integrity.SignParts(e.hmacKey, frame.SignableParts()...)
 
 	return e.conn.Send(frame)
 }
