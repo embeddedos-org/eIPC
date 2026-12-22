@@ -45,7 +45,14 @@ func (t *Tracker) Check(seq uint64) error {
 
 	if seq > t.maxSeen {
 		t.maxSeen = seq
-		t.cleanup()
+		// Pruning is amortized: it runs only once the set has grown to
+		// about twice the window. Entries below the cutoff are never
+		// consulted (seq > maxSeen skips the set, and seq older than the
+		// window is rejected before the lookup), so when they are deleted
+		// does not change any Check result.
+		if uint64(len(t.seen)) > 2*(t.windowSize+1) {
+			t.cleanup()
+		}
 		t.seen[seq] = struct{}{}
 		return nil
 	}
