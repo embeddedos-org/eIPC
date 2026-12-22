@@ -28,7 +28,13 @@ type ClientEndpoint struct {
 	codec     protocol.Codec
 	hmacKey   []byte
 	sessionID string
-	sequence  atomic.Uint64
+	// sendMu makes taking a sequence number and writing the frame one
+	// step, as ServerEndpoint does. Without it, concurrent Sends (for
+	// example an application and a HeartbeatSender) interleave their
+	// length-prefix and frame writes on the connection and corrupt the
+	// stream, and frames can reach the wire out of sequence order.
+	sendMu   sync.Mutex
+	sequence atomic.Uint64
 }
 
 // NewClientEndpoint creates a client endpoint over an existing connection.
@@ -42,6 +48,9 @@ func NewClientEndpoint(conn transport.Connection, codec protocol.Codec, hmacKey 
 }
 
 func (e *ClientEndpoint) Send(msg Message) error {
+	e.sendMu.Lock()
+	defer e.sendMu.Unlock()
+
 	seq := e.sequence.Add(1)
 
 	// Stamp the endpoint's session token when the message carries none,
