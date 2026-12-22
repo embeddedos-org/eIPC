@@ -159,6 +159,49 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* eipc_header_to_json() wrote its string fields unescaped, so a quote in a
+ * field ended the string early and the rest of the value was read back as
+ * keys: the first "priority": in the text wins, so the injected one did. */
+static int test_header_json_fields_escaped(void) {
+    eipc_header_t hdr, parsed;
+    char json[EIPC_MAX_HEADER];
+    size_t written = 0;
+    const char *injected = "s\",\"priority\":9,\"x\":\"";
+
+    memset(&hdr, 0, sizeof(hdr));
+    strncpy(hdr.service_id, "svc \\ \"a\"", sizeof(hdr.service_id) - 1);
+    strncpy(hdr.session_id, injected, sizeof(hdr.session_id) - 1);
+    strncpy(hdr.request_id, "req\n\t1", sizeof(hdr.request_id) - 1);
+    strncpy(hdr.timestamp, "2026-01-01T00:00:00Z", sizeof(hdr.timestamp) - 1);
+    strncpy(hdr.capability, "cap\"", sizeof(hdr.capability) - 1);
+    hdr.sequence = 7;
+    hdr.priority = 1;
+    hdr.payload_format = EIPC_PAYLOAD_JSON;
+
+    ASSERT(eipc_header_to_json(&hdr, json, sizeof(json), &written) == EIPC_OK,
+           "header serialize");
+    ASSERT(written == strlen(json), "written matches the serialized length");
+    ASSERT(eipc_header_from_json(json, written, &parsed) == EIPC_OK, "header deserialize");
+    ASSERT(parsed.priority == 1, "injected priority not read as the key");
+    ASSERT(strcmp(parsed.session_id, injected) == 0, "session_id round-trips");
+    ASSERT(strcmp(parsed.service_id, hdr.service_id) == 0, "service_id round-trips");
+    ASSERT(strcmp(parsed.request_id, hdr.request_id) == 0, "request_id round-trips");
+    ASSERT(strcmp(parsed.capability, hdr.capability) == 0, "capability round-trips");
+    ASSERT(parsed.sequence == 7, "sequence");
+
+    /* Every field full of characters that need escaping still fits. */
+    memset(hdr.service_id, '"', sizeof(hdr.service_id) - 1);
+    memset(hdr.session_id, '"', sizeof(hdr.session_id) - 1);
+    memset(hdr.request_id, '"', sizeof(hdr.request_id) - 1);
+    memset(hdr.timestamp, '"', sizeof(hdr.timestamp) - 1);
+    memset(hdr.capability, '"', sizeof(hdr.capability) - 1);
+    ASSERT(eipc_header_to_json(&hdr, json, sizeof(json), &written) == EIPC_OK,
+           "all-quote header fits EIPC_MAX_HEADER");
+    ASSERT(eipc_header_from_json(json, written, &parsed) == EIPC_OK, "all-quote deserialize");
+    ASSERT(strcmp(parsed.capability, hdr.capability) == 0, "all-quote capability round-trips");
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +210,7 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_header_json_fields_escaped);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }
