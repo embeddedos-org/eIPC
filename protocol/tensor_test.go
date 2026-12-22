@@ -5,6 +5,8 @@ package protocol_test
 
 import (
 	"bytes"
+	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -141,5 +143,139 @@ func TestTensorDescriptorValidateAfterDecode(t *testing.T) {
 	}
 	if err := decoded.Validate(); err == nil {
 		t.Errorf("Validate() = nil for undersized span, want error")
+	}
+}
+
+// Every truncation of a valid encoding fails with the error of the
+// field being read, wrapping io.EOF when the field got no bytes and
+// io.ErrUnexpectedEOF when it got some.
+func TestTensorDecodeTruncationErrors(t *testing.T) {
+	var buf bytes.Buffer
+	if err := validTensorDescriptor().Encode(&buf); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	enc := buf.Bytes()
+	if len(enc) != 193 {
+		t.Fatalf("encoding is %d bytes, want 193 (table below assumes it)", len(enc))
+	}
+	ranges := []struct {
+		from, to int // prefix lengths [from, to)
+		msg      string
+	}{
+		{0, 1, "read dtype/ndim: EOF"},
+		{1, 2, "read dtype/ndim: unexpected EOF"},
+		{2, 3, "read shape: EOF"},
+		{3, 34, "read shape: unexpected EOF"},
+		{34, 35, "read strides: EOF"},
+		{35, 66, "read strides: unexpected EOF"},
+		{66, 67, "read shm_name length: EOF"},
+		{67, 68, "read shm_name length: unexpected EOF"},
+		{68, 69, "read shm_name: EOF"},
+		{69, 79, "read shm_name: unexpected EOF"},
+		{79, 80, "read offset/size: EOF"},
+		{80, 95, "read offset/size: unexpected EOF"},
+		{95, 96, "read capability count: EOF"},
+		{96, 97, "read capability count: unexpected EOF"},
+		{97, 98, "read capability length: EOF"},
+		{98, 99, "read capability length: unexpected EOF"},
+		{99, 100, "read capability: EOF"},
+		{100, 114, "read capability: unexpected EOF"},
+		{114, 115, "read capability length: EOF"},
+		{115, 116, "read capability length: unexpected EOF"},
+		{116, 117, "read capability: EOF"},
+		{117, 127, "read capability: unexpected EOF"},
+		{127, 128, "read model_digest length: EOF"},
+		{128, 129, "read model_digest length: unexpected EOF"},
+		{129, 130, "read model_digest: EOF"},
+		{130, 193, "read model_digest: unexpected EOF"},
+	}
+	for _, rg := range ranges {
+		want := io.EOF
+		if strings.HasSuffix(rg.msg, "unexpected EOF") {
+			want = io.ErrUnexpectedEOF
+		}
+		for n := rg.from; n < rg.to; n++ {
+			d, err := protocol.DecodeTensor(bytes.NewReader(enc[:n]))
+			if d != nil || err == nil || err.Error() != rg.msg || !errors.Is(err, want) {
+				t.Fatalf("DecodeTensor(prefix %d) = (%v, %v), want (nil, %q wrapping %v)", n, d, err, rg.msg, want)
+			}
+		}
+	}
+}
+
+// Out-of-bounds counts and lengths are refused with ErrTensorTooLarge
+// before the field they size is read.
+func TestTensorDecodeBoundErrors(t *testing.T) {
+	be16 := func(v int) []byte { return []byte{byte(v >> 8), byte(v)} }
+	dims := make([]byte, 16) // ndim=1: shape + strides
+	off := make([]byte, 16)
+	cases := []struct {
+		name string
+		in   []byte
+		msg  string
+	}{
+		{"ndim 0", []byte{0, 0}, "eipc: tensor descriptor exceeds decode bounds: ndim=0"},
+		{"ndim 9", []byte{0, 9}, "eipc: tensor descriptor exceeds decode bounds: ndim=9"},
+		{"shm_name too long", concat([]byte{0, 1}, dims, be16(257)),
+			"eipc: tensor descriptor exceeds decode bounds: shm_name length 257"},
+		{"too many caps", concat([]byte{0, 1}, dims, be16(0), off, be16(33)),
+			"eipc: tensor descriptor exceeds decode bounds: 33 capabilities"},
+		{"cap too long", concat([]byte{0, 1}, dims, be16(0), off, be16(1), be16(129)),
+			"eipc: tensor descriptor exceeds decode bounds: capability length 129"},
+		{"digest too long", concat([]byte{0, 1}, dims, be16(0), off, be16(0), be16(129)),
+			"eipc: tensor descriptor exceeds decode bounds: model_digest length 129"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, err := protocol.DecodeTensor(bytes.NewReader(tc.in))
+			if d != nil || err == nil || err.Error() != tc.msg || !errors.Is(err, protocol.ErrTensorTooLarge) {
+				t.Fatalf("DecodeTensor = (%v, %v), want (nil, %q)", d, err, tc.msg)
+			}
+		})
+	}
+}
+
+func concat(parts ...[]byte) []byte {
+	var out []byte
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+// Appending to a decoded Shape must not overwrite Strides.
+func TestTensorDecodeShapeStridesIndependent(t *testing.T) {
+	var buf bytes.Buffer
+	if err := validTensorDescriptor().Encode(&buf); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	d, err := protocol.DecodeTensor(&buf)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(d.Shape) != cap(d.Shape) || len(d.Strides) != cap(d.Strides) {
+		t.Fatalf("cap(Shape)=%d cap(Strides)=%d, want len %d", cap(d.Shape), cap(d.Strides), len(d.Shape))
+	}
+	want := append([]int64(nil), d.Strides...)
+	_ = append(d.Shape, 99)
+	if !reflect.DeepEqual(d.Strides, want) {
+		t.Fatalf("Strides changed after append to Shape: %v, want %v", d.Strides, want)
+	}
+}
+
+func BenchmarkTensorDecode(b *testing.B) {
+	var buf bytes.Buffer
+	if err := validTensorDescriptor().Encode(&buf); err != nil {
+		b.Fatalf("encode: %v", err)
+	}
+	enc := buf.Bytes()
+	r := bytes.NewReader(enc)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		r.Reset(enc)
+		if _, err := protocol.DecodeTensor(r); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
