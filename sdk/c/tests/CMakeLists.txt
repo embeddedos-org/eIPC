@@ -24,3 +24,7 @@ add_test(NAME test_eipc_easy COMMAND test_eipc_easy)
 add_executable(test_timestamp test_timestamp.c)
 target_link_libraries(test_timestamp eipc_c)
 add_test(NAME test_timestamp COMMAND test_timestamp)
+
+add_executable(test_send_roundtrip test_send_roundtrip.c)
+target_link_libraries(test_send_roundtrip eipc_c)
+add_test(NAME test_send_roundtrip COMMAND test_send_roundtrip)

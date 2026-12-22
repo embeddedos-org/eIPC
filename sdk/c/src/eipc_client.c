@@ -52,47 +52,46 @@ static void fill_header(eipc_header_t *h,
     h->payload_format = EIPC_PAYLOAD_JSON;
 }
 
+/* The caller zeroes *frame and writes the payload JSON straight into
+ * frame->payload (payload_len bytes); the header JSON is written straight
+ * into frame->header. Serializing into stack buffers and copying them into
+ * the frame cost an extra EIPC_MAX_HEADER + EIPC_MAX_PAYLOAD bytes of stack
+ * on every send. */
 static eipc_status_t build_and_send(eipc_client_t *c,
+                                    eipc_frame_t *frame,
                                     uint8_t msg_type,
                                     const eipc_header_t *hdr,
-                                    const uint8_t *payload,
                                     size_t payload_len) {
-    eipc_frame_t frame;
     eipc_status_t rc;
-    char header_json[EIPC_MAX_HEADER];
     size_t signable_len;
 
-    memset(&frame, 0, sizeof(frame));
-
-    frame.version = EIPC_PROTOCOL_VER;
-    frame.msg_type = msg_type;
-    frame.flags = EIPC_FLAG_HMAC;
+    frame->version = EIPC_PROTOCOL_VER;
+    frame->msg_type = msg_type;
+    frame->flags = EIPC_FLAG_HMAC;
 
         size_t hdr_json_len = 0;
-    rc = eipc_header_to_json(hdr, header_json, sizeof(header_json), &hdr_json_len);
+    rc = eipc_header_to_json(hdr, (char *)frame->header, sizeof(frame->header), &hdr_json_len);
     if (rc != EIPC_OK) return rc;
-    memcpy(frame.header, header_json, hdr_json_len);
-    frame.header_len = (uint32_t)hdr_json_len;
+    frame->header_len = (uint32_t)hdr_json_len;
 
-    if (payload && payload_len > 0) {
-        if (payload_len > sizeof(frame.payload))
+    if (payload_len > 0) {
+        if (payload_len > sizeof(frame->payload))
             return EIPC_ERR_FRAME_TOO_LARGE;
-        memcpy(frame.payload, payload, payload_len);
-        frame.payload_len = (uint32_t)payload_len;
+        frame->payload_len = (uint32_t)payload_len;
     }
 
     {
         uint8_t signable[EIPC_FRAME_BUF_SIZE];
-        signable_len = eipc_frame_signable_bytes(&frame, signable, sizeof(signable));
+        signable_len = eipc_frame_signable_bytes(frame, signable, sizeof(signable));
         if (signable_len == 0)
             return EIPC_ERR_INTEGRITY;
 
         eipc_hmac_sign(c->hmac_key, c->hmac_key_len,
                        signable, signable_len,
-                       frame.mac);
+                       frame->mac);
     }
 
-    return eipc_transport_send_frame(c->sock, &frame);
+    return eipc_transport_send_frame(c->sock, frame);
 }
 
 /* --------------- public API --------------- */
@@ -135,7 +134,7 @@ eipc_status_t eipc_client_send_intent(eipc_client_t *c,
                                       float confidence) {
     eipc_header_t hdr;
     eipc_intent_event_t ev;
-    char payload_json[EIPC_MAX_PAYLOAD];
+    eipc_frame_t frame;
     eipc_status_t rc;
 
     if (!c || !c->connected || !intent) return EIPC_ERR_INVALID;
@@ -150,11 +149,12 @@ eipc_status_t eipc_client_send_intent(eipc_client_t *c,
     ev.confidence = confidence;
 
     size_t payload_written = 0;
-    rc = eipc_intent_to_json(&ev, payload_json, sizeof(payload_json), &payload_written);
+    memset(&frame, 0, sizeof(frame));
+    rc = eipc_intent_to_json(&ev, (char *)frame.payload, sizeof(frame.payload), &payload_written);
     if (rc != EIPC_OK) return rc;
 
-    return build_and_send(c, EIPC_MSG_INTENT, &hdr,
-                          (const uint8_t *)payload_json, strlen(payload_json));
+    return build_and_send(c, &frame, EIPC_MSG_INTENT, &hdr,
+                          strlen((const char *)frame.payload));
 }
 
 eipc_status_t eipc_client_send_tool_request(eipc_client_t *c,
@@ -163,7 +163,7 @@ eipc_status_t eipc_client_send_tool_request(eipc_client_t *c,
                                             int arg_count) {
     eipc_header_t hdr;
     eipc_tool_request_t req;
-    char payload_json[EIPC_MAX_PAYLOAD];
+    eipc_frame_t frame;
     eipc_status_t rc;
 
     if (!c || !c->connected || !tool) return EIPC_ERR_INVALID;
@@ -183,17 +183,18 @@ eipc_status_t eipc_client_send_tool_request(eipc_client_t *c,
     }
 
     size_t payload_written = 0;
-    rc = eipc_tool_request_to_json(&req, payload_json, sizeof(payload_json), &payload_written);
+    memset(&frame, 0, sizeof(frame));
+    rc = eipc_tool_request_to_json(&req, (char *)frame.payload, sizeof(frame.payload), &payload_written);
     if (rc != EIPC_OK) return rc;
 
-    return build_and_send(c, EIPC_MSG_TOOL_REQUEST, &hdr,
-                          (const uint8_t *)payload_json, strlen(payload_json));
+    return build_and_send(c, &frame, EIPC_MSG_TOOL_REQUEST, &hdr,
+                          strlen((const char *)frame.payload));
 }
 
 eipc_status_t eipc_client_send_heartbeat(eipc_client_t *c) {
     eipc_header_t hdr;
     eipc_heartbeat_event_t hb;
-    char payload_json[EIPC_MAX_PAYLOAD];
+    eipc_frame_t frame;
     eipc_status_t rc;
 
     if (!c || !c->connected) return EIPC_ERR_INVALID;
@@ -209,17 +210,18 @@ eipc_status_t eipc_client_send_heartbeat(eipc_client_t *c) {
     hb.status[sizeof(hb.status) - 1] = '\0';
 
     size_t payload_written = 0;
-    rc = eipc_heartbeat_to_json(&hb, payload_json, sizeof(payload_json), &payload_written);
+    memset(&frame, 0, sizeof(frame));
+    rc = eipc_heartbeat_to_json(&hb, (char *)frame.payload, sizeof(frame.payload), &payload_written);
     if (rc != EIPC_OK) return rc;
 
-    return build_and_send(c, EIPC_MSG_HEARTBEAT, &hdr,
-                          (const uint8_t *)payload_json, strlen(payload_json));
+    return build_and_send(c, &frame, EIPC_MSG_HEARTBEAT, &hdr,
+                          strlen((const char *)frame.payload));
 }
 
 eipc_status_t eipc_client_send_chat(eipc_client_t *c,
                                     const eipc_chat_request_t *req) {
     eipc_header_t hdr;
-    char payload_json[EIPC_MAX_PAYLOAD];
+    eipc_frame_t frame;
     eipc_status_t rc;
 
     if (!c || !c->connected || !req) return EIPC_ERR_INVALID;
@@ -230,18 +232,19 @@ eipc_status_t eipc_client_send_chat(eipc_client_t *c,
     hdr.capability[sizeof(hdr.capability) - 1] = '\0';
 
     size_t chat_written = 0;
-    rc = eipc_chat_request_to_json(req, payload_json, sizeof(payload_json), &chat_written);
+    memset(&frame, 0, sizeof(frame));
+    rc = eipc_chat_request_to_json(req, (char *)frame.payload, sizeof(frame.payload), &chat_written);
     if (rc != EIPC_OK) return rc;
 
-    return build_and_send(c, EIPC_MSG_CHAT, &hdr,
-                          (const uint8_t *)payload_json, strlen(payload_json));
+    return build_and_send(c, &frame, EIPC_MSG_CHAT, &hdr,
+                          strlen((const char *)frame.payload));
 }
 
 eipc_status_t eipc_client_send_complete(eipc_client_t *c,
                                         const char *prompt,
                                         const char *session_id) {
     eipc_header_t hdr;
-    char payload_json[EIPC_MAX_PAYLOAD];
+    eipc_frame_t frame;
     int n;
 
     if (!c || !c->connected || !prompt) return EIPC_ERR_INVALID;
@@ -251,13 +254,13 @@ eipc_status_t eipc_client_send_complete(eipc_client_t *c,
     strncpy(hdr.capability, "ai:chat", sizeof(hdr.capability) - 1);
     hdr.capability[sizeof(hdr.capability) - 1] = '\0';
 
-    n = snprintf(payload_json, sizeof(payload_json),
+    memset(&frame, 0, sizeof(frame));
+    n = snprintf((char *)frame.payload, sizeof(frame.payload),
         "{\"session_id\":\"%s\",\"prompt\":\"%s\",\"model\":\"\",\"max_tokens\":0}",
         session_id ? session_id : "", prompt);
-    if (n < 0 || (size_t)n >= sizeof(payload_json)) return EIPC_ERR_FRAME_TOO_LARGE;
+    if (n < 0 || (size_t)n >= sizeof(frame.payload)) return EIPC_ERR_FRAME_TOO_LARGE;
 
-    return build_and_send(c, EIPC_MSG_COMPLETE, &hdr,
-                          (const uint8_t *)payload_json, (size_t)n);
+    return build_and_send(c, &frame, EIPC_MSG_COMPLETE, &hdr, (size_t)n);
 }
 
 eipc_status_t eipc_client_receive(eipc_client_t *c, eipc_message_t *msg) {
