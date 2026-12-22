@@ -513,15 +513,20 @@ eipc_status_t eipc_heartbeat_to_json(const eipc_heartbeat_t *hb,
                                      char *buf, size_t buf_size,
                                      size_t *out_len) {
     int n;
+    char escaped_service[sizeof(hb->service) * 2];
+    char escaped_status[sizeof(hb->status) * 2];
 
     if (!hb || !buf || !out_len)
         return EIPC_ERR_INVALID;
 
+    json_escape(hb->service, escaped_service, sizeof(escaped_service));
+    json_escape(hb->status, escaped_status, sizeof(escaped_status));
+
     n = snprintf(buf, buf_size,
         "{\"service\":\"%s\","
         "\"status\":\"%s\"}",
-        hb->service,
-        hb->status);
+        escaped_service,
+        escaped_status);
 
     if (n < 0 || (size_t)n >= buf_size)
         return EIPC_ERR_BUFFER;
