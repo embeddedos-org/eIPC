@@ -113,8 +113,6 @@ eipc_status_t eipc_server_send_ack(eipc_conn_t *conn, const char *request_id,
                                     const char *status) {
     eipc_header_t hdr;
     eipc_frame_t frame;
-    char header_json[EIPC_MAX_HEADER];
-    char payload_json[EIPC_MAX_PAYLOAD];
     int plen;
     size_t signable_len;
     eipc_status_t rc;
@@ -135,21 +133,23 @@ eipc_status_t eipc_server_send_ack(eipc_conn_t *conn, const char *request_id,
     frame.msg_type = EIPC_MSG_ACK;
     frame.flags = EIPC_FLAG_HMAC;
 
+    /* Header and payload JSON are written straight into the frame rather
+     * than into stack buffers that were then copied in. */
     {
         size_t hdr_written = 0;
-        rc = eipc_header_to_json(&hdr, header_json, sizeof(header_json), &hdr_written);
+        rc = eipc_header_to_json(&hdr, (char *)frame.header, sizeof(frame.header), &hdr_written);
         if (rc != EIPC_OK) return rc;
-        memcpy(frame.header, header_json, hdr_written);
         frame.header_len = (uint32_t)hdr_written;
     }
 
-    plen = snprintf(payload_json, sizeof(payload_json),
+    /* A payload that does not fit is sent empty, as before: payload_len
+     * stays 0, so the cut-off text snprintf leaves behind is neither signed
+     * nor sent. */
+    plen = snprintf((char *)frame.payload, sizeof(frame.payload),
         "{\"request_id\":\"%s\",\"status\":\"%s\",\"error\":\"\"}",
         request_id ? request_id : "", status);
-    if (plen > 0 && (size_t)plen < sizeof(payload_json)) {
-        memcpy(frame.payload, payload_json, (size_t)plen);
+    if (plen > 0 && (size_t)plen < sizeof(frame.payload))
         frame.payload_len = (uint32_t)plen;
-    }
 
     {
         uint8_t signable[EIPC_FRAME_BUF_SIZE];
@@ -165,7 +165,6 @@ eipc_status_t eipc_server_send_ack(eipc_conn_t *conn, const char *request_id,
 eipc_status_t eipc_server_send_message(eipc_conn_t *conn, const eipc_message_t *msg) {
     eipc_header_t hdr;
     eipc_frame_t frame;
-    char header_json[EIPC_MAX_HEADER];
     size_t signable_len;
     eipc_status_t rc;
 
@@ -186,11 +185,12 @@ eipc_status_t eipc_server_send_message(eipc_conn_t *conn, const eipc_message_t *
     frame.msg_type = msg->msg_type;
     frame.flags = EIPC_FLAG_HMAC;
 
+    /* The header JSON is written straight into the frame rather than into
+     * a stack buffer that was then copied in. */
     {
         size_t hdr_written = 0;
-        rc = eipc_header_to_json(&hdr, header_json, sizeof(header_json), &hdr_written);
+        rc = eipc_header_to_json(&hdr, (char *)frame.header, sizeof(frame.header), &hdr_written);
         if (rc != EIPC_OK) return rc;
-        memcpy(frame.header, header_json, hdr_written);
         frame.header_len = (uint32_t)hdr_written;
     }
 
