@@ -84,3 +84,13 @@ func TestExtractTensorRejectsNilAndGarbage(t *testing.T) {
 		t.Fatal("garbage payload extracted without error")
 	}
 }
+
+func BenchmarkAttachTensor(b *testing.B) {
+	d := validCoreTensorDescriptor()
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		if _, err := AttachTensor(d); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

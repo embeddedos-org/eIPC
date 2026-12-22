@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // TensorDtype is the element data type of a tensor.
@@ -189,15 +190,26 @@ func isSHA256Prefixed(s string) bool {
 
 // Encode writes the descriptor to w in the wire format documented above.
 func (d *TensorDescriptor) Encode(w io.Writer) error {
+	buf, err := d.appendTo(nil)
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(buf)
+	return err
+}
+
+// appendTo appends the descriptor's wire encoding to buf, applying
+// Encode's checks in Encode's order. On error the returned slice is nil.
+func (d *TensorDescriptor) appendTo(buf []byte) ([]byte, error) {
 	ndim := len(d.Shape)
 	if ndim == 0 || ndim > MaxTensorDims {
-		return fmt.Errorf("%w: ndim=%d", ErrTensorDims, ndim)
+		return nil, fmt.Errorf("%w: ndim=%d", ErrTensorDims, ndim)
 	}
 	if len(d.Strides) != ndim {
-		return fmt.Errorf("%w: %d strides for %d dims", ErrTensorStrides, len(d.Strides), ndim)
+		return nil, fmt.Errorf("%w: %d strides for %d dims", ErrTensorStrides, len(d.Strides), ndim)
 	}
 
-	buf := make([]byte, 0, 64+ndim*16+len(d.ShmName)+len(d.ModelDigest))
+	buf = slices.Grow(buf, 64+ndim*16+len(d.ShmName)+len(d.ModelDigest))
 	buf = append(buf, byte(d.Dtype), byte(ndim))
 	var tmp [8]byte
 	for _, v := range d.Shape {
@@ -214,7 +226,7 @@ func (d *TensorDescriptor) Encode(w io.Writer) error {
 	binary.BigEndian.PutUint64(tmp[:], d.Size)
 	buf = append(buf, tmp[:]...)
 	if len(d.Capabilities) > MaxTensorCaps {
-		return fmt.Errorf("%w: %d claims", ErrTensorCaps, len(d.Capabilities))
+		return nil, fmt.Errorf("%w: %d claims", ErrTensorCaps, len(d.Capabilities))
 	}
 	var ncap [2]byte
 	binary.BigEndian.PutUint16(ncap[:], uint16(len(d.Capabilities)))
@@ -222,10 +234,7 @@ func (d *TensorDescriptor) Encode(w io.Writer) error {
 	for _, c := range d.Capabilities {
 		buf = appendStringField(buf, c)
 	}
-	buf = appendStringField(buf, d.ModelDigest)
-
-	_, err := w.Write(buf)
-	return err
+	return appendStringField(buf, d.ModelDigest), nil
 }
 
 func appendStringField(buf []byte, s string) []byte {

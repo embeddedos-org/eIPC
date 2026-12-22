@@ -48,11 +48,13 @@ func (d *TensorDescriptor) MessagePayload() (payload []byte, capability string, 
 	if len(d.Capabilities) == 0 {
 		return nil, "", ErrTensorNoCapability
 	}
-	var buf bytes.Buffer
-	if err := d.Encode(&buf); err != nil {
+	// appendTo(nil) returns a fresh slice the caller owns; encoding
+	// straight into it avoids Encode's copy into a bytes.Buffer.
+	payload, err = d.appendTo(nil)
+	if err != nil {
 		return nil, "", err
 	}
-	return buf.Bytes(), d.Capabilities[0], nil
+	return payload, d.Capabilities[0], nil
 }
 
 // TensorFromPayload is the extract half of the binding: it decodes a
