@@ -180,6 +180,19 @@ func (e *ServerEndpoint) BoundPeer() *AuthenticatedPeer {
 	return &cpy
 }
 
+// validateBoundIdentity checks msg against the bound peer exactly like
+// BoundPeer().ValidateIdentity(msg), without copying the peer and its
+// capability list on every message. The bound peer is never mutated
+// after BindPeer stores it (BindPeer replaces the pointer), and
+// ValidateIdentity only reads ServiceID and SessionToken and keeps no
+// reference to the peer, so validating it in place under the read lock
+// is safe. A nil peer passes every message, as before.
+func (e *ServerEndpoint) validateBoundIdentity(msg Message) error {
+	e.peerMu.RLock()
+	defer e.peerMu.RUnlock()
+	return e.peer.ValidateIdentity(msg)
+}
+
 // ValidateCapability checks if msgCap is in the peer's granted capabilities.
 func (e *ServerEndpoint) ValidateCapability(msgCap string) error {
 	if msgCap == "" {
@@ -302,7 +315,7 @@ func (e *ServerEndpoint) Receive() (Message, error) {
 	// checked here: the server loop enforces it with an error ack and
 	// keeps the connection up, while an identity forgery drops it.
 	// Unbound endpoints (e.g. during the auth handshake) are unaffected.
-	if err := e.BoundPeer().ValidateIdentity(msg); err != nil {
+	if err := e.validateBoundIdentity(msg); err != nil {
 		return Message{}, err
 	}
 
