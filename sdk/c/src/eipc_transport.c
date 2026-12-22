@@ -174,29 +174,30 @@ eipc_status_t eipc_transport_accept(eipc_socket_t listen_sock,
 }
 
 eipc_status_t eipc_transport_send_frame(eipc_socket_t sock, const eipc_frame_t *frame) {
-    uint8_t encoded[EIPC_FRAME_BUF_SIZE];
+    /* The 4-byte length prefix and the encoded frame share one buffer and
+     * go out in a single send_all(). Two separate sends cost an extra
+     * syscall and, with Nagle's algorithm on (the default), the body can
+     * sit in the kernel until the peer ACKs the 4-byte prefix, which a
+     * delayed-ACK peer holds back for up to its ACK timer. */
+    uint8_t wire[4 + EIPC_FRAME_BUF_SIZE];
     size_t encoded_len = 0;
     eipc_status_t rc;
-    uint8_t len_prefix[4];
     size_t total;
 
     if (!frame)
         return EIPC_ERR_INVALID;
 
-    rc = eipc_frame_encode(frame, encoded, sizeof(encoded), &encoded_len);
+    rc = eipc_frame_encode(frame, wire + 4, sizeof(wire) - 4, &encoded_len);
     if (rc != EIPC_OK)
         return rc;
 
     total = (uint32_t)encoded_len;
-    len_prefix[0] = (uint8_t)(total >> 24);
-    len_prefix[1] = (uint8_t)(total >> 16);
-    len_prefix[2] = (uint8_t)(total >> 8);
-    len_prefix[3] = (uint8_t)(total);
+    wire[0] = (uint8_t)(total >> 24);
+    wire[1] = (uint8_t)(total >> 16);
+    wire[2] = (uint8_t)(total >> 8);
+    wire[3] = (uint8_t)(total);
 
-    if (send_all(sock, len_prefix, 4) < 0)
-        return EIPC_ERR_IO;
-
-    if (send_all(sock, encoded, encoded_len) < 0)
+    if (send_all(sock, wire, 4 + encoded_len) < 0)
         return EIPC_ERR_IO;
 
     return EIPC_OK;
