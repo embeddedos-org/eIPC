@@ -155,3 +155,23 @@ func (f *Frame) SignableBytes() []byte {
 	buf = append(buf, f.Payload...)
 	return buf
 }
+
+// SignableParts returns the same bytes as SignableBytes, split into the
+// fixed preamble, the header and the payload, so a caller can hash them
+// without first copying the header and payload into one buffer. The
+// header and payload parts alias the frame's own slices. Like
+// SignableBytes, it returns nil when the header and payload together
+// exceed MaxFrameSize.
+func (f *Frame) SignableParts() [][]byte {
+	if uint64(len(f.Header))+uint64(len(f.Payload)) > uint64(MaxFrameSize) {
+		return nil
+	}
+	preamble := make([]byte, FrameFixedSize)
+	binary.BigEndian.PutUint32(preamble[0:4], MagicBytes)
+	binary.BigEndian.PutUint16(preamble[4:6], f.Version)
+	preamble[6] = f.MsgType
+	preamble[7] = f.Flags
+	binary.BigEndian.PutUint32(preamble[8:12], uint32(len(f.Header)))
+	binary.BigEndian.PutUint32(preamble[12:16], uint32(len(f.Payload)))
+	return [][]byte{preamble, f.Header, f.Payload}
+}
