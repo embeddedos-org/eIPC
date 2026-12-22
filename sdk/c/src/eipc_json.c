@@ -232,9 +232,24 @@ eipc_status_t eipc_header_to_json(const eipc_header_t *hdr,
                                   char *buf, size_t buf_size,
                                   size_t *out_len) {
     int n;
+    /* Escaping at most doubles a field, so twice the field size holds
+     * the longest value the field can carry without truncating it. */
+    char escaped_service[EIPC_SERVICE_ID_MAX * 2];
+    char escaped_session[EIPC_SESSION_ID_MAX * 2];
+    char escaped_request[EIPC_REQUEST_ID_MAX * 2];
+    char escaped_timestamp[EIPC_TIMESTAMP_MAX * 2];
+    char escaped_capability[EIPC_CAPABILITY_MAX * 2];
 
     if (!hdr || !buf || !out_len)
         return EIPC_ERR_INVALID;
+
+    /* Unescaped, a value such as x","priority":0," closed the string
+     * early and the reader took the injected "priority" as the real key. */
+    json_escape(hdr->service_id, escaped_service, sizeof(escaped_service));
+    json_escape(hdr->session_id, escaped_session, sizeof(escaped_session));
+    json_escape(hdr->request_id, escaped_request, sizeof(escaped_request));
+    json_escape(hdr->timestamp, escaped_timestamp, sizeof(escaped_timestamp));
+    json_escape(hdr->capability, escaped_capability, sizeof(escaped_capability));
 
     n = snprintf(buf, buf_size,
         "{\"service_id\":\"%s\","
@@ -245,13 +260,13 @@ eipc_status_t eipc_header_to_json(const eipc_header_t *hdr,
         "\"priority\":%d,"
         "\"capability\":\"%s\","
         "\"payload_format\":%d}",
-        hdr->service_id,
-        hdr->session_id,
-        hdr->request_id,
+        escaped_service,
+        escaped_session,
+        escaped_request,
         (unsigned long long)hdr->sequence,
-        hdr->timestamp,
+        escaped_timestamp,
         hdr->priority,
-        hdr->capability,
+        escaped_capability,
         hdr->payload_format);
 
     if (n < 0 || (size_t)n >= buf_size)
