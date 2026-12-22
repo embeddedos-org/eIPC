@@ -5,8 +5,10 @@ package core
 
 import (
 	"errors"
+	"io"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/embeddedos-org/eipc/protocol"
 	"github.com/embeddedos-org/eipc/transport"
@@ -233,5 +235,105 @@ func TestUnsecuredEndpointAcceptsUnsignedFrame(t *testing.T) {
 		}
 	case err := <-errCh:
 		t.Fatalf("unsecured endpoint unexpectedly rejected unsigned frame: %v", err)
+	}
+}
+
+// blockingSendConn is a transport.Connection whose Send blocks until
+// release is closed, signalling on entered once it is in flight.
+type blockingSendConn struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingSendConn) Send(*protocol.Frame) error {
+	close(c.entered)
+	<-c.release
+	return nil
+}
+
+func (c *blockingSendConn) Receive() (*protocol.Frame, error) { <-c.release; return nil, io.EOF }
+func (c *blockingSendConn) RemoteAddr() string                { return "blocking" }
+func (c *blockingSendConn) SetReadDeadline(time.Time) error   { return nil }
+func (c *blockingSendConn) Close() error                      { return nil }
+
+// TestValidateCapabilityDoesNotWaitForSend proves a capability check is
+// not held up by a Send blocked in the transport: the receive loop must
+// keep enforcing capabilities while a slow peer is being written to.
+func TestValidateCapabilityDoesNotWaitForSend(t *testing.T) {
+	conn := &blockingSendConn{entered: make(chan struct{}), release: make(chan struct{})}
+	ep := NewServerEndpoint(conn, protocol.DefaultCodec(), []byte("test-secret-key-for-hmac-256bit!"))
+	ep.SetPeerCapabilities([]string{"ai:chat"})
+
+	sendErr := make(chan error, 1)
+	go func() {
+		sendErr <- ep.Send(NewMessage(TypeAck, "eipc-server", []byte(`{}`)))
+	}()
+	<-conn.entered
+
+	checked := make(chan [2]error, 1)
+	go func() {
+		checked <- [2]error{ep.ValidateCapability("ai:chat"), ep.ValidateCapability("tool:exec")}
+	}()
+
+	select {
+	case errs := <-checked:
+		if errs[0] != nil {
+			t.Errorf("granted capability rejected: %v", errs[0])
+		}
+		if !errors.Is(errs[1], ErrCapability) || errs[1].Error() != `eipc: capability check failed: peer lacks capability "tool:exec"` {
+			t.Errorf("ungranted capability: got %v", errs[1])
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("ValidateCapability blocked while a Send was in flight")
+		close(conn.release)
+		<-checked
+		<-sendErr
+		return
+	}
+
+	close(conn.release)
+	if err := <-sendErr; err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+}
+
+// TestSetPeerCapabilitiesCopiesAndReplaces pins SetPeerCapabilities:
+// the list is copied (later changes by the caller have no effect), a new
+// call replaces the old list, and nil or empty lists grant nothing.
+func TestSetPeerCapabilitiesCopiesAndReplaces(t *testing.T) {
+	ep := NewServerEndpoint(nil, protocol.DefaultCodec(), nil)
+	if err := ep.ValidateCapability(""); err != nil {
+		t.Fatalf("empty capability rejected: %v", err)
+	}
+	if err := ep.ValidateCapability("ai:chat"); !errors.Is(err, ErrCapability) {
+		t.Fatalf("unset capabilities granted ai:chat: %v", err)
+	}
+
+	caps := []string{"ai:chat"}
+	ep.SetPeerCapabilities(caps)
+	caps[0] = "tool:exec"
+	if err := ep.ValidateCapability("ai:chat"); err != nil {
+		t.Fatalf("ai:chat rejected after set: %v", err)
+	}
+	if err := ep.ValidateCapability("tool:exec"); !errors.Is(err, ErrCapability) {
+		t.Fatalf("caller's later mutation leaked into the endpoint: %v", err)
+	}
+
+	ep.SetPeerCapabilities([]string{"tool:read"})
+	if err := ep.ValidateCapability("ai:chat"); !errors.Is(err, ErrCapability) {
+		t.Fatalf("replaced capability still granted: %v", err)
+	}
+	ep.SetPeerCapabilities(nil)
+	if err := ep.ValidateCapability("tool:read"); !errors.Is(err, ErrCapability) {
+		t.Fatalf("nil capabilities still granted tool:read: %v", err)
+	}
+
+	ep.BindPeer(&AuthenticatedPeer{ServiceID: "s", SessionToken: "t", Capabilities: []string{"ai:chat"}})
+	if err := ep.ValidateCapability("ai:chat"); err != nil {
+		t.Fatalf("BindPeer did not set capabilities: %v", err)
+	}
+	ep.BindPeer(nil)
+	if err := ep.ValidateCapability("ai:chat"); !errors.Is(err, ErrCapability) {
+		t.Fatalf("BindPeer(nil) did not clear capabilities: %v", err)
 	}
 }

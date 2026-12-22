@@ -124,18 +124,22 @@ type ServerEndpoint struct {
 	replay           *replay.Tracker
 	sendMu           sync.Mutex
 	seq              atomic.Uint64
-	peerCapabilities []string
+	peerCapabilities atomic.Pointer[[]string]
 	peerMu           sync.RWMutex
 	peer             *AuthenticatedPeer
 }
 
 // SetPeerCapabilities sets the authenticated peer's capability list.
+//
+// The list is published through an atomic pointer rather than under
+// sendMu: Send holds sendMu across the blocking conn.Send, and the
+// receive loop must not wait for a slow write to check a capability.
+// The stored slice is a private copy that is never mutated, so readers
+// can use it without a lock.
 func (e *ServerEndpoint) SetPeerCapabilities(caps []string) {
-	e.sendMu.Lock()
-	defer e.sendMu.Unlock()
 	cpy := make([]string, len(caps))
 	copy(cpy, caps)
-	e.peerCapabilities = cpy
+	e.peerCapabilities.Store(&cpy)
 }
 
 // BindPeer binds the authenticated peer to this connection. Once bound,
@@ -185,9 +189,10 @@ func (e *ServerEndpoint) ValidateCapability(msgCap string) error {
 	if msgCap == "" {
 		return nil
 	}
-	e.sendMu.Lock()
-	caps := e.peerCapabilities
-	e.sendMu.Unlock()
+	var caps []string
+	if p := e.peerCapabilities.Load(); p != nil {
+		caps = *p
+	}
 	for _, c := range caps {
 		if c == msgCap {
 			return nil
