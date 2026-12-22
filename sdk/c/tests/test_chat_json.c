@@ -159,6 +159,35 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* eipc_heartbeat_to_json() wrote service and status unescaped, so a quote
+ * or backslash in a service id produced invalid JSON (Go's encoding/json
+ * rejects it) or let the id inject a "status" key. */
+static int test_heartbeat_json_fields_escaped(void) {
+    eipc_heartbeat_t hb;
+    char json[512];
+    size_t written = 0;
+    const char *want = "{\"service\":\"svc\\\",\\\"status\\\":\\\"dead\\\\\","
+                       "\"status\":\"al\\\"ive\\n\"}";
+
+    memset(&hb, 0, sizeof(hb));
+    strncpy(hb.service, "svc\",\"status\":\"dead\\", sizeof(hb.service) - 1);
+    strncpy(hb.status, "al\"ive\n", sizeof(hb.status) - 1);
+    ASSERT(eipc_heartbeat_to_json(&hb, json, sizeof(json), &written) == EIPC_OK,
+           "heartbeat serialize");
+    ASSERT(written == strlen(json), "written matches the serialized length");
+    ASSERT(strcmp(json, want) == 0, "service and status escaped");
+
+    /* Fields full of characters that need escaping are not cut short. */
+    memset(hb.service, '"', sizeof(hb.service) - 1);
+    memset(hb.status, '\\', sizeof(hb.status) - 1);
+    ASSERT(eipc_heartbeat_to_json(&hb, json, sizeof(json), &written) == EIPC_OK,
+           "full heartbeat serialize");
+    ASSERT(written == strlen("{\"service\":\"\",\"status\":\"\"}") +
+                      2 * (sizeof(hb.service) - 1) + 2 * (sizeof(hb.status) - 1),
+           "every character escaped, none dropped");
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +196,7 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_heartbeat_json_fields_escaped);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }
