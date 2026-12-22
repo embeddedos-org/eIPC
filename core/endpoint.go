@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/embeddedos-org/eipc/protocol"
-	"github.com/embeddedos-org/eipc/security/integrity"
 	"github.com/embeddedos-org/eipc/security/replay"
 	"github.com/embeddedos-org/eipc/transport"
 )
@@ -27,16 +26,20 @@ type ClientEndpoint struct {
 	conn      transport.Connection
 	codec     protocol.Codec
 	hmacKey   []byte
+	mac       *macPool
 	sessionID string
 	sequence  atomic.Uint64
 }
 
 // NewClientEndpoint creates a client endpoint over an existing connection.
+// The endpoint keys its HMAC states with hmacKey once, here, so the
+// caller must not modify hmacKey afterwards.
 func NewClientEndpoint(conn transport.Connection, codec protocol.Codec, hmacKey []byte, sessionID string) *ClientEndpoint {
 	return &ClientEndpoint{
 		conn:      conn,
 		codec:     codec,
 		hmacKey:   hmacKey,
+		mac:       newMACPool(hmacKey),
 		sessionID: sessionID,
 	}
 }
@@ -74,7 +77,7 @@ func (e *ClientEndpoint) Send(msg Message) error {
 		Payload: msg.Payload,
 	}
 
-	frame.MAC = integrity.Sign(e.hmacKey, frame.SignableBytes())
+	frame.MAC = e.mac.sign(frame.SignableBytes())
 
 	return e.conn.Send(frame)
 }
@@ -85,7 +88,7 @@ func (e *ClientEndpoint) Receive() (Message, error) {
 		return Message{}, err
 	}
 
-	if err := verifyFrameIntegrity(e.hmacKey, frame); err != nil {
+	if err := verifyFrameIntegrity(e.hmacKey, e.mac, frame); err != nil {
 		return Message{}, err
 	}
 
@@ -121,6 +124,7 @@ type ServerEndpoint struct {
 	conn             transport.Connection
 	codec            protocol.Codec
 	hmacKey          []byte
+	mac              *macPool
 	replay           *replay.Tracker
 	sendMu           sync.Mutex
 	seq              atomic.Uint64
@@ -205,22 +209,27 @@ func (e *ServerEndpoint) ValidateCapability(msgCap string) error {
 // flagged frames are still verified (against the empty key) and unsigned
 // frames are accepted. Making keyless endpoints reject unsigned frames is
 // a separate API decision, not part of this change.
-func verifyFrameIntegrity(hmacKey []byte, frame *protocol.Frame) error {
+//
+// mac must be keyed with hmacKey.
+func verifyFrameIntegrity(hmacKey []byte, mac *macPool, frame *protocol.Frame) error {
 	if len(hmacKey) > 0 && frame.Flags&protocol.FlagHMAC == 0 {
 		return ErrIntegrity
 	}
-	if frame.Flags&protocol.FlagHMAC != 0 && !integrity.Verify(hmacKey, frame.SignableBytes(), frame.MAC) {
+	if frame.Flags&protocol.FlagHMAC != 0 && !mac.verify(frame.MAC, frame.SignableBytes()) {
 		return ErrIntegrity
 	}
 	return nil
 }
 
 // NewServerEndpoint wraps a server-side connection.
+// The endpoint keys its HMAC states with hmacKey once, here, so the
+// caller must not modify hmacKey afterwards.
 func NewServerEndpoint(conn transport.Connection, codec protocol.Codec, hmacKey []byte) *ServerEndpoint {
 	return &ServerEndpoint{
 		conn:    conn,
 		codec:   codec,
 		hmacKey: hmacKey,
+		mac:     newMACPool(hmacKey),
 		replay:  replay.NewTracker(0),
 	}
 }
@@ -254,7 +263,7 @@ func (e *ServerEndpoint) Send(msg Message) error {
 		Payload: msg.Payload,
 	}
 
-	frame.MAC = integrity.Sign(e.hmacKey, frame.SignableBytes())
+	frame.MAC = e.mac.sign(frame.SignableBytes())
 
 	return e.conn.Send(frame)
 }
@@ -265,7 +274,7 @@ func (e *ServerEndpoint) Receive() (Message, error) {
 		return Message{}, err
 	}
 
-	if err := verifyFrameIntegrity(e.hmacKey, frame); err != nil {
+	if err := verifyFrameIntegrity(e.hmacKey, e.mac, frame); err != nil {
 		return Message{}, err
 	}
 
