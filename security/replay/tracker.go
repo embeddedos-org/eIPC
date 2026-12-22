@@ -22,14 +22,14 @@ type Tracker struct {
 	seen       map[uint64]struct{}
 }
 
-// NewTracker creates a replay tracker with the given sliding window size.
+// NewTracker creates a replay tracker with the given sliding window size. A
+// non-positive window size uses the default of 128.
 func NewTracker(windowSize int) *Tracker {
-	ws := uint64(windowSize)
-	if ws == 0 {
-		ws = defaultWindowSize
+	if windowSize <= 0 {
+		windowSize = defaultWindowSize
 	}
 	return &Tracker{
-		windowSize: ws,
+		windowSize: uint64(windowSize),
 		seen:       make(map[uint64]struct{}),
 	}
 }

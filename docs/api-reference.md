@@ -357,7 +357,7 @@ func Verify(key, data, mac []byte) bool
 Sliding-window replay detection.
 
 ```go
-func NewTracker(windowSize int) *Tracker  // 0 = default 128
+func NewTracker(windowSize int) *Tracker  // <= 0 = default 128
 ```
 
 | Method | Description |
