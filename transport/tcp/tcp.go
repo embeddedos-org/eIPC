@@ -33,12 +33,14 @@ func (t *Transport) WithTLS(certFile, keyFile, caFile string) error {
 	if err != nil {
 		return err
 	}
-	t.tlsConfig = cfg
+	t.WithTLSConfig(cfg)
 	return nil
 }
 
 // WithTLSConfig sets a pre-built TLS config.
 func (t *Transport) WithTLSConfig(cfg *tls.Config) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.tlsConfig = cfg
 }
 
@@ -74,8 +76,12 @@ func (t *Transport) Listen(address string) error {
 // Dial connects to a remote TCP address and returns a Connection.
 // If TLS is configured, uses tls.Dial; also enables TCP keepalive.
 func (t *Transport) Dial(address string) (transport.Connection, error) {
-	if t.tlsConfig != nil {
-		clientTLS := t.tlsConfig.Clone()
+	t.mu.Lock()
+	tlsConfig := t.tlsConfig
+	t.mu.Unlock()
+
+	if tlsConfig != nil {
+		clientTLS := tlsConfig.Clone()
 		conn, err := tls.Dial("tcp", address, clientTLS)
 		if err != nil {
 			return nil, fmt.Errorf("tcp tls dial: %w", err)
@@ -165,7 +171,7 @@ func (t *Transport) SetupTLSFromEnv() error {
 		if err != nil {
 			return err
 		}
-		t.tlsConfig = cfg
+		t.WithTLSConfig(cfg)
 		return nil
 	}
 
@@ -198,6 +204,6 @@ func (t *Transport) SetupClientTLSFromEnv() error {
 	if err != nil {
 		return err
 	}
-	t.tlsConfig = cfg
+	t.WithTLSConfig(cfg)
 	return nil
 }

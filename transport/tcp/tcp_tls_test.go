@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -176,6 +177,51 @@ func TestTransportTLSEnabled(t *testing.T) {
 	tr.WithTLSConfig(cfg)
 	if !tr.TLSEnabled() {
 		t.Error("TLSEnabled: got false after WithTLSConfig, want true")
+	}
+}
+
+// TestTransportTLSConfigConcurrentAccess configures TLS while other
+// goroutines call TLSEnabled and Dial. Every access to tlsConfig must go
+// through t.mu; run with -race to check.
+func TestTransportTLSConfigConcurrentAccess(t *testing.T) {
+	clearTLSEnv(t, "", "", "", "true")
+
+	cfg, err := AutoTLSConfig()
+	if err != nil {
+		t.Fatalf("AutoTLSConfig: %v", err)
+	}
+
+	tr := New()
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			tr.WithTLSConfig(cfg)
+		}()
+		go func() {
+			defer wg.Done()
+			if err := tr.SetupTLSFromEnv(); err != nil {
+				t.Errorf("SetupTLSFromEnv: %v", err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			_ = tr.TLSEnabled()
+		}()
+		go func() {
+			defer wg.Done()
+			// An address without a port fails before any network I/O,
+			// after Dial has read the TLS config.
+			if conn, err := tr.Dial("no-port"); err == nil {
+				conn.Close()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if !tr.TLSEnabled() {
+		t.Error("TLSEnabled: got false after concurrent configuration, want true")
 	}
 }
 
