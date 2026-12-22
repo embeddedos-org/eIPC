@@ -197,7 +197,13 @@ func (d *TensorDescriptor) Encode(w io.Writer) error {
 		return fmt.Errorf("%w: %d strides for %d dims", ErrTensorStrides, len(d.Strides), ndim)
 	}
 
-	buf := make([]byte, 0, 64+ndim*16+len(d.ShmName)+len(d.ModelDigest))
+	// Exact encoded size, so the buffer is allocated once even when
+	// the descriptor carries capability claims.
+	size := 2 + ndim*16 + 2 + len(d.ShmName) + 16 + 2 + 2 + len(d.ModelDigest)
+	for _, c := range d.Capabilities {
+		size += 2 + len(c)
+	}
+	buf := make([]byte, 0, size)
 	buf = append(buf, byte(d.Dtype), byte(ndim))
 	var tmp [8]byte
 	for _, v := range d.Shape {
