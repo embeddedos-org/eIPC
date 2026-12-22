@@ -33,6 +33,12 @@ func (t *Transport) Listen(address string) error {
 	if err != nil {
 		return fmt.Errorf("unix listen: %w", err)
 	}
+	// Close the listener this one replaces: once t.listener is
+	// overwritten nothing else holds it, so its socket would stay open
+	// and keep accepting connections for the life of the process.
+	if t.listener != nil {
+		_ = t.listener.Close()
+	}
 	t.listener = ln
 	return nil
 }
