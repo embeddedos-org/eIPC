@@ -146,10 +146,14 @@ eipc_status_t eipc_server_send_ack(eipc_conn_t *conn, const char *request_id,
     plen = snprintf(payload_json, sizeof(payload_json),
         "{\"request_id\":\"%s\",\"status\":\"%s\",\"error\":\"\"}",
         request_id ? request_id : "", status);
-    if (plen > 0 && (size_t)plen < sizeof(payload_json)) {
-        memcpy(frame.payload, payload_json, (size_t)plen);
-        frame.payload_len = (uint32_t)plen;
-    }
+    /* An ack that does not fit is an error for the caller, as in
+     * eipc_client_send_complete(). It used to be sent with an empty
+     * payload and EIPC_OK returned, so the peer got an ack with no
+     * request_id or status and the caller never knew. */
+    if (plen < 0 || (size_t)plen >= sizeof(payload_json))
+        return EIPC_ERR_FRAME_TOO_LARGE;
+    memcpy(frame.payload, payload_json, (size_t)plen);
+    frame.payload_len = (uint32_t)plen;
 
     {
         uint8_t signable[EIPC_FRAME_BUF_SIZE];
