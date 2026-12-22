@@ -5,6 +5,9 @@ package protocol_test
 
 import (
 	"bytes"
+	"encoding/hex"
+	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -141,5 +144,99 @@ func TestTensorDescriptorValidateAfterDecode(t *testing.T) {
 	}
 	if err := decoded.Validate(); err == nil {
 		t.Errorf("Validate() = nil for undersized span, want error")
+	}
+}
+
+// Encode's wire bytes are pinned for a descriptor with capability
+// claims and a prefixed digest, so buffer sizing changes cannot alter
+// the encoding.
+func TestTensorDescriptorEncodeGolden(t *testing.T) {
+	d := &protocol.TensorDescriptor{
+		Dtype:        protocol.TensorBF16,
+		Shape:        []int64{2, 3},
+		Strides:      []int64{3, 1},
+		ShmName:      "seg",
+		Offset:       64,
+		Size:         12,
+		Capabilities: []string{"inference.local", "tensor.read", "x"},
+		ModelDigest:  "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+	}
+	const want = "0202" +
+		"0000000000000002" + "0000000000000003" + // shape
+		"0000000000000003" + "0000000000000001" + // strides
+		"0003" + "736567" + // shm_name
+		"0000000000000040" + "000000000000000c" + // offset, size
+		"0003" + // ncap
+		"000f" + "696e666572656e63652e6c6f63616c" +
+		"000b" + "74656e736f722e72656164" +
+		"0001" + "78" +
+		"0047" + "7368613235363a65336230633434323938666331633134396166626634633839393666623932343237616534316534363439623933346361343935393931623738353262383535"
+	var buf bytes.Buffer
+	if err := d.Encode(&buf); err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	if got := hex.EncodeToString(buf.Bytes()); got != want {
+		t.Fatalf("encoding mismatch:\n got %s\nwant %s", got, want)
+	}
+}
+
+// Encode's shape checks come before the capability-count check, each
+// with its own error, and a refused descriptor writes nothing.
+func TestTensorDescriptorEncodeErrors(t *testing.T) {
+	cases := []struct {
+		name    string
+		mutate  func(*protocol.TensorDescriptor)
+		wantErr error
+		wantMsg string
+	}{
+		{"no dims", func(d *protocol.TensorDescriptor) {
+			d.Shape = nil
+			d.Capabilities = make([]string, protocol.MaxTensorCaps+1)
+		}, protocol.ErrTensorDims, "eipc: invalid tensor dimensions: ndim=0"},
+		{"strides mismatch", func(d *protocol.TensorDescriptor) {
+			d.Strides = d.Strides[:1]
+			d.Capabilities = make([]string, protocol.MaxTensorCaps+1)
+		}, protocol.ErrTensorStrides, "eipc: strides inconsistent with shape/size: 1 strides for 4 dims"},
+		{"too many caps", func(d *protocol.TensorDescriptor) {
+			d.Capabilities = make([]string, protocol.MaxTensorCaps+1)
+		}, protocol.ErrTensorCaps, "eipc: too many or oversized capability claims: 33 claims"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := validTensorDescriptor()
+			tc.mutate(d)
+			var buf bytes.Buffer
+			err := d.Encode(&buf)
+			if !errors.Is(err, tc.wantErr) || err.Error() != tc.wantMsg {
+				t.Fatalf("Encode() = %v, want %q", err, tc.wantMsg)
+			}
+			if buf.Len() != 0 {
+				t.Fatalf("Encode() wrote %d bytes on error, want 0", buf.Len())
+			}
+		})
+	}
+}
+
+func BenchmarkTensorEncode(b *testing.B) {
+	withCaps := validTensorDescriptor()
+	noCaps := validTensorDescriptor()
+	noCaps.Capabilities = nil
+	manyCaps := validTensorDescriptor()
+	manyCaps.Capabilities = []string{
+		"inference.local", "tensor.read", "tensor.write", "model.load",
+		"accel.npu", "accel.gpu", "session.audit", "telemetry.emit",
+	}
+	for _, bc := range []struct {
+		name string
+		d    *protocol.TensorDescriptor
+	}{{"caps=0", noCaps}, {"caps=2", withCaps}, {"caps=8", manyCaps}} {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for i := 0; i < b.N; i++ {
+				if err := bc.d.Encode(io.Discard); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
