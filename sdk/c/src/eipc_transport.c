@@ -204,6 +204,10 @@ eipc_status_t eipc_transport_send_frame(eipc_socket_t sock, const eipc_frame_t *
 
 eipc_status_t eipc_transport_recv_frame(eipc_socket_t sock, eipc_frame_t *frame) {
     uint8_t len_prefix[4];
+    /* Every frame this SDK can encode fits here, so ordinary frames need no
+     * heap allocation. Longer bodies (up to EIPC_MAX_WIRE_FRAME, which a Go
+     * peer may legally send) still go through malloc below. */
+    uint8_t stack_buf[EIPC_FRAME_BUF_SIZE];
     uint32_t frame_len;
     uint8_t *buf;
     eipc_status_t rc;
@@ -222,17 +226,23 @@ eipc_status_t eipc_transport_recv_frame(eipc_socket_t sock, eipc_frame_t *frame)
     if (frame_len > EIPC_MAX_WIRE_FRAME)
         return EIPC_ERR_FRAME_TOO_LARGE;
 
-    buf = (uint8_t *)malloc(frame_len);
-    if (!buf)
-        return EIPC_ERR_NOMEM;
+    if (frame_len <= sizeof(stack_buf)) {
+        buf = stack_buf;
+    } else {
+        buf = (uint8_t *)malloc(frame_len);
+        if (!buf)
+            return EIPC_ERR_NOMEM;
+    }
 
     if (recv_all(sock, buf, frame_len) < 0) {
-        free(buf);
+        if (buf != stack_buf)
+            free(buf);
         return EIPC_ERR_IO;
     }
 
     rc = eipc_frame_decode(buf, frame_len, frame);
-    free(buf);
+    if (buf != stack_buf)
+        free(buf);
     return rc;
 }
 

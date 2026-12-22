@@ -24,3 +24,7 @@ add_test(NAME test_eipc_easy COMMAND test_eipc_easy)
 add_executable(test_timestamp test_timestamp.c)
 target_link_libraries(test_timestamp eipc_c)
 add_test(NAME test_timestamp COMMAND test_timestamp)
+
+add_executable(test_recv_frame test_recv_frame.c)
+target_link_libraries(test_recv_frame eipc_c)
+add_test(NAME test_recv_frame COMMAND test_recv_frame)
