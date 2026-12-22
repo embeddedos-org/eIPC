@@ -364,7 +364,7 @@ Events captured:
 | `EIPC_KEY_FILE` | Path to HMAC key file (alternative) — global fallback | — |
 | `EIPC_HMAC_KEY_<SERVICE>` | HMAC key for one service (`<SERVICE>` = service name upper-cased, `.`/`-`/`_` → `_`) | — |
 | `EIPC_KEY_FILE_<SERVICE>` | Path to one service's HMAC key file | — |
-| `EIPC_SESSION_TTL` | Session lifetime (Go duration) | `1h` |
+| `EIPC_SESSION_TTL` | Session lifetime (Go duration, must be positive; zero, negative or invalid values use the default) | `1h` |
 | `EIPC_MAX_CONNECTIONS` | Max concurrent connections | `64` |
 | `EIPC_TLS_CERT` | TLS certificate path | — |
 | `EIPC_TLS_KEY` | TLS private key path | — |

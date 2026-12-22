@@ -335,6 +335,22 @@ func TestLoadSessionTTL_Invalid(t *testing.T) {
 	}
 }
 
+// A zero or negative TTL must not reach the authenticator: a session
+// with SessionTTL <= 0 never expires (auth.PeerIdentity.IsExpired), so
+// "0s" or "-1h" in EIPC_SESSION_TTL would silently turn off session
+// expiry. Non-positive values fall back to the default, like invalid ones.
+func TestLoadSessionTTL_NonPositive(t *testing.T) {
+	for _, v := range []string{"0", "0s", "-1s", "-1h"} {
+		t.Run(v, func(t *testing.T) {
+			t.Setenv("EIPC_SESSION_TTL", v)
+			ttl := LoadSessionTTL()
+			if ttl != 1*time.Hour {
+				t.Errorf("EIPC_SESSION_TTL=%q: expected default 1h, got %v", v, ttl)
+			}
+		})
+	}
+}
+
 func TestLoadMaxConnections_Default(t *testing.T) {
 	os.Unsetenv("EIPC_MAX_CONNECTIONS")
 	max := LoadMaxConnections()

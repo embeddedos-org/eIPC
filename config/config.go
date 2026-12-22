@@ -163,9 +163,12 @@ func LoadHMACKeys(services ...string) (map[string][]byte, error) {
 
 // LoadSessionTTL reads the session TTL from EIPC_SESSION_TTL env var.
 // Format is Go duration string (e.g. "1h", "30m"). Default: 1h.
+// Zero and negative durations fall back to the default, like invalid
+// ones: the authenticator treats a TTL <= 0 as "never expires", so
+// accepting them would silently disable session expiry.
 func LoadSessionTTL() time.Duration {
 	if s := os.Getenv("EIPC_SESSION_TTL"); s != "" {
-		if d, err := time.ParseDuration(s); err == nil {
+		if d, err := time.ParseDuration(s); err == nil && d > 0 {
 			return d
 		}
 	}
