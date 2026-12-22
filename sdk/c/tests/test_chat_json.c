@@ -159,6 +159,207 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* ---- Golden bytes for the chat encoders ----
+ * These pin the exact output of eipc_chat_request_to_json() and
+ * eipc_chat_response_to_json(): which bytes are escaped (only " \ \n \r
+ * \t), which pass through raw (other control bytes, UTF-8), how %d prints
+ * the integer, and what an undersized buffer gets. */
+
+/* Append n copies of s to dst at *pos (test helper for long expectations). */
+static void put_rep(char *dst, size_t *pos, const char *s, size_t n) {
+    size_t i, len = strlen(s);
+    for (i = 0; i < n; i++) {
+        memcpy(dst + *pos, s, len);
+        *pos += len;
+    }
+    dst[*pos] = '\0';
+}
+
+static int test_chat_request_json_golden(void) {
+    eipc_chat_request_t req;
+    char json[512];
+    size_t written = 0;
+
+    memset(&req, 0, sizeof(req));
+    strcpy(req.session_id, "s\"1");
+    strcpy(req.user_prompt, "a\"b\\c\nd\re\tf/g");
+    strcpy(req.model, "m\\x");
+    req.max_tokens = -7;
+    ASSERT(eipc_chat_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK,
+           "escapes serialize");
+    ASSERT(strcmp(json, "{\"session_id\":\"s\\\"1\","
+                        "\"user_prompt\":\"a\\\"b\\\\c\\nd\\re\\tf/g\","
+                        "\"model\":\"m\\\\x\",\"max_tokens\":-7}") == 0,
+           "escaped request bytes");
+    ASSERT(written == strlen(json), "escaped request length");
+
+    /* UTF-8 and the other control bytes are copied through unescaped. */
+    memset(&req, 0, sizeof(req));
+    strcpy(req.user_prompt, "caf\xc3\xa9 \xf0\x9f\x98\x80 \x01\x1f\b\f\x7f");
+    strcpy(req.model, "\xe2\x82\xac");
+    req.max_tokens = 2147483647;
+    ASSERT(eipc_chat_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK,
+           "raw bytes serialize");
+    ASSERT(strcmp(json, "{\"session_id\":\"\","
+                        "\"user_prompt\":\"caf\xc3\xa9 \xf0\x9f\x98\x80 \x01\x1f\b\f\x7f\","
+                        "\"model\":\"\xe2\x82\xac\",\"max_tokens\":2147483647}") == 0,
+           "raw request bytes");
+    ASSERT(written == strlen(json), "raw request length");
+    return 0;
+}
+
+static int test_chat_response_json_golden(void) {
+    eipc_chat_response_t resp;
+    char json[512];
+    size_t written = 0;
+
+    memset(&resp, 0, sizeof(resp));
+    strcpy(resp.session_id, "\t\"");
+    strcpy(resp.response, "line1\r\nline2 \\ \xc3\xa9 \x02");
+    strcpy(resp.model, "gpt\"4");
+    resp.tokens_used = -2147483647 - 1;
+    ASSERT(eipc_chat_response_to_json(&resp, json, sizeof(json), &written) == EIPC_OK,
+           "response serialize");
+    ASSERT(strcmp(json, "{\"session_id\":\"\\t\\\"\","
+                        "\"response\":\"line1\\r\\nline2 \\\\ \xc3\xa9 \x02\","
+                        "\"model\":\"gpt\\\"4\",\"tokens_used\":-2147483648}") == 0,
+           "escaped response bytes");
+    ASSERT(written == strlen(json), "escaped response length");
+
+    memset(&resp, 0, sizeof(resp));
+    ASSERT(eipc_chat_response_to_json(&resp, json, sizeof(json), &written) == EIPC_OK,
+           "empty response serialize");
+    ASSERT(strcmp(json, "{\"session_id\":\"\",\"response\":\"\","
+                        "\"model\":\"\",\"tokens_used\":0}") == 0,
+           "empty response bytes");
+    ASSERT(written == strlen(json), "empty response length");
+    return 0;
+}
+
+/* Every field at its maximum length, made of characters that escape to two
+ * bytes: the output is over twice EIPC_MAX_PAYLOAD and must still be exact. */
+static int test_chat_json_max_length_fields(void) {
+    static eipc_chat_request_t req;
+    static eipc_chat_response_t resp;
+    static char json[3 * EIPC_MAX_PAYLOAD];
+    static char want[3 * EIPC_MAX_PAYLOAD];
+    size_t written = 0, pos = 0;
+
+    memset(&req, 0, sizeof(req));
+    memset(req.session_id, '"', sizeof(req.session_id) - 1);
+    memset(req.user_prompt, '\\', sizeof(req.user_prompt) - 1);
+    memset(req.model, '\n', sizeof(req.model) - 1);
+    req.max_tokens = 4096;
+    put_rep(want, &pos, "{\"session_id\":\"", 1);
+    put_rep(want, &pos, "\\\"", sizeof(req.session_id) - 1);
+    put_rep(want, &pos, "\",\"user_prompt\":\"", 1);
+    put_rep(want, &pos, "\\\\", sizeof(req.user_prompt) - 1);
+    put_rep(want, &pos, "\",\"model\":\"", 1);
+    put_rep(want, &pos, "\\n", sizeof(req.model) - 1);
+    put_rep(want, &pos, "\",\"max_tokens\":4096}", 1);
+    ASSERT(eipc_chat_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK,
+           "max request serialize");
+    ASSERT(written == pos && strcmp(json, want) == 0, "max request bytes");
+
+    pos = 0;
+    memset(&resp, 0, sizeof(resp));
+    memset(resp.session_id, '\r', sizeof(resp.session_id) - 1);
+    memset(resp.response, '\t', sizeof(resp.response) - 1);
+    memset(resp.model, '"', sizeof(resp.model) - 1);
+    resp.tokens_used = 1;
+    put_rep(want, &pos, "{\"session_id\":\"", 1);
+    put_rep(want, &pos, "\\r", sizeof(resp.session_id) - 1);
+    put_rep(want, &pos, "\",\"response\":\"", 1);
+    put_rep(want, &pos, "\\t", sizeof(resp.response) - 1);
+    put_rep(want, &pos, "\",\"model\":\"", 1);
+    put_rep(want, &pos, "\\\"", sizeof(resp.model) - 1);
+    put_rep(want, &pos, "\",\"tokens_used\":1}", 1);
+    ASSERT(eipc_chat_response_to_json(&resp, json, sizeof(json), &written) == EIPC_OK,
+           "max response serialize");
+    ASSERT(written == pos && strcmp(json, want) == 0, "max response bytes");
+    return 0;
+}
+
+/* A buffer one byte larger than the output (room for the NUL) fits; one
+ * byte smaller is EIPC_ERR_FRAME_TOO_LARGE, *written is left alone, and the
+ * buffer holds the output cut to buf_size - 1 bytes plus a NUL, as
+ * snprintf() leaves it. A zero-size buffer is not written at all. */
+static int test_chat_json_buffer_boundary(void) {
+    eipc_chat_request_t req;
+    eipc_chat_response_t resp;
+    char full[256], json[256];
+    size_t len, written, cut;
+
+    memset(&req, 0, sizeof(req));
+    strcpy(req.session_id, "sess");
+    strcpy(req.user_prompt, "say \"hi\"\n");
+    strcpy(req.model, "m");
+    req.max_tokens = 12;
+    ASSERT(eipc_chat_request_to_json(&req, full, sizeof(full), &written) == EIPC_OK,
+           "reference request");
+    len = written;
+
+    memset(json, 'x', sizeof(json));
+    written = 0;
+    ASSERT(eipc_chat_request_to_json(&req, json, len + 1, &written) == EIPC_OK,
+           "request exactly fits");
+    ASSERT(written == len && memcmp(json, full, len + 1) == 0, "request exact-fit bytes");
+
+    memset(json, 'x', sizeof(json));
+    written = 12345;
+    ASSERT(eipc_chat_request_to_json(&req, json, len, &written) == EIPC_ERR_FRAME_TOO_LARGE,
+           "request one byte short");
+    ASSERT(written == 12345, "written untouched on error");
+    ASSERT(memcmp(json, full, len - 1) == 0 && json[len - 1] == '\0' && json[len] == 'x',
+           "request truncated like snprintf");
+
+    /* Cut inside a two-byte escape: the backslash is kept, as snprintf does. */
+    cut = (size_t)(strchr(full, '\\') - full) + 2;
+    memset(json, 'x', sizeof(json));
+    ASSERT(eipc_chat_request_to_json(&req, json, cut, &written) == EIPC_ERR_FRAME_TOO_LARGE,
+           "request cut inside an escape");
+    ASSERT(memcmp(json, full, cut - 1) == 0 && json[cut - 2] == '\\' && json[cut - 1] == '\0',
+           "request cut inside an escape bytes");
+
+    memset(json, 'x', sizeof(json));
+    ASSERT(eipc_chat_request_to_json(&req, json, 0, &written) == EIPC_ERR_FRAME_TOO_LARGE,
+           "request zero-size buffer");
+    ASSERT(json[0] == 'x', "zero-size buffer not written");
+
+    memset(json, 'x', sizeof(json));
+    ASSERT(eipc_chat_request_to_json(&req, json, 1, &written) == EIPC_ERR_FRAME_TOO_LARGE,
+           "request one-byte buffer");
+    ASSERT(json[0] == '\0' && json[1] == 'x', "one-byte buffer holds only the NUL");
+
+    memset(&resp, 0, sizeof(resp));
+    strcpy(resp.session_id, "sess");
+    strcpy(resp.response, "tab\there");
+    strcpy(resp.model, "m");
+    resp.tokens_used = -1;
+    ASSERT(eipc_chat_response_to_json(&resp, full, sizeof(full), &written) == EIPC_OK,
+           "reference response");
+    len = written;
+
+    memset(json, 'x', sizeof(json));
+    ASSERT(eipc_chat_response_to_json(&resp, json, len + 1, &written) == EIPC_OK,
+           "response exactly fits");
+    ASSERT(written == len && memcmp(json, full, len + 1) == 0, "response exact-fit bytes");
+
+    memset(json, 'x', sizeof(json));
+    written = 12345;
+    ASSERT(eipc_chat_response_to_json(&resp, json, len, &written) == EIPC_ERR_FRAME_TOO_LARGE,
+           "response one byte short");
+    ASSERT(written == 12345, "written untouched on error");
+    ASSERT(memcmp(json, full, len - 1) == 0 && json[len - 1] == '\0' && json[len] == 'x',
+           "response truncated like snprintf");
+
+    memset(json, 'x', sizeof(json));
+    ASSERT(eipc_chat_response_to_json(&resp, json, 0, &written) == EIPC_ERR_FRAME_TOO_LARGE,
+           "response zero-size buffer");
+    ASSERT(json[0] == 'x', "zero-size buffer not written");
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +368,10 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_chat_request_json_golden);
+    RUN(test_chat_response_json_golden);
+    RUN(test_chat_json_max_length_fields);
+    RUN(test_chat_json_buffer_boundary);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }
