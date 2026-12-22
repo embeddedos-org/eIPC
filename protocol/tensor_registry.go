@@ -5,6 +5,7 @@ package protocol
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -48,7 +49,12 @@ func NewTensorRegistry() *TensorRegistry {
 // allowed. Spans in different segments are independent and never
 // conflict. Validate() has already established that Offset+Size
 // does not wrap, so the intersection test cannot overflow.
+//
+// The registry keeps its own copy of d's slices, so later writes to
+// the caller's Shape, Strides or Capabilities do not change the
+// registered descriptor.
 func (r *TensorRegistry) Register(d TensorDescriptor) error {
+	d = cloneDescriptor(d)
 	if err := d.Validate(); err != nil {
 		return err
 	}
@@ -88,8 +94,8 @@ func (r *TensorRegistry) Deregister(shmName string, offset uint64) bool {
 }
 
 // Spans returns the live descriptors registered in the named
-// segment, sorted by offset. The result is a copy; mutating it
-// does not affect the registry.
+// segment, sorted by offset. The result is a copy, including each
+// descriptor's slices; mutating it does not affect the registry.
 func (r *TensorRegistry) Spans(shmName string) []TensorDescriptor {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -97,8 +103,17 @@ func (r *TensorRegistry) Spans(shmName string) []TensorDescriptor {
 	live := r.spans[shmName]
 	out := make([]TensorDescriptor, len(live))
 	for i, s := range live {
-		out[i] = s.desc
+		out[i] = cloneDescriptor(s.desc)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Offset < out[j].Offset })
 	return out
+}
+
+// cloneDescriptor returns d with its own copies of the Shape,
+// Strides and Capabilities backing arrays.
+func cloneDescriptor(d TensorDescriptor) TensorDescriptor {
+	d.Shape = slices.Clone(d.Shape)
+	d.Strides = slices.Clone(d.Strides)
+	d.Capabilities = slices.Clone(d.Capabilities)
+	return d
 }

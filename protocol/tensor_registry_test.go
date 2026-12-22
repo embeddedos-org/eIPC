@@ -146,3 +146,39 @@ func TestTensorRegistrySpans(t *testing.T) {
 		t.Errorf("Spans(other) = %d, want 1", len(got))
 	}
 }
+
+// TestTensorRegistryDoesNotAliasCallerSlices is a regression test:
+// Register stored the caller's Shape, Strides and Capabilities slices
+// and Spans returned descriptors sharing them, so a write through
+// either changed the registered descriptor after it was validated.
+func TestTensorRegistryDoesNotAliasCallerSlices(t *testing.T) {
+	r := protocol.NewTensorRegistry()
+	d := registryDescriptor("seg", 0, 64)
+	d.Capabilities = []string{"inference.local"}
+	if err := r.Register(d); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+
+	check := func(when string) {
+		t.Helper()
+		got := r.Spans("seg")
+		if len(got) != 1 {
+			t.Fatalf("%s: Spans(seg) = %d, want 1", when, len(got))
+		}
+		if got[0].Shape[0] != 16 || got[0].Strides[0] != 1 || got[0].Capabilities[0] != "inference.local" {
+			t.Errorf("%s: registered descriptor changed: shape %v strides %v caps %v, want [16] [1] [inference.local]",
+				when, got[0].Shape, got[0].Strides, got[0].Capabilities)
+		}
+	}
+
+	d.Shape[0] = 1 << 20
+	d.Strides[0] = 7
+	d.Capabilities[0] = "forged"
+	check("after mutating the registered input")
+
+	out := r.Spans("seg")
+	out[0].Shape[0] = 1 << 20
+	out[0].Strides[0] = 7
+	out[0].Capabilities[0] = "forged"
+	check("after mutating a Spans result")
+}
