@@ -133,3 +133,49 @@ func TestConnectionCloseUnblocksReceive(t *testing.T) {
 		t.Errorf("Send on a closed connection wrote %d frame(s)", txBuf.Len())
 	}
 }
+
+// TestRingBufferReadRejectsBadPreamble is a regression test: Read used
+// a slot's version and lengths without checking its magic or version,
+// so it returned frames that protocol.Decode refuses. A rejected slot is
+// consumed, like a slot that is too short, so the next frame is read.
+func TestRingBufferReadRejectsBadPreamble(t *testing.T) {
+	good := &protocol.Frame{Version: protocol.ProtocolVersion, MsgType: 'i', Payload: []byte("ok")}
+
+	cases := []struct {
+		name    string
+		write   *protocol.Frame
+		corrupt func(rb *RingBuffer)
+		wantErr error
+	}{
+		{"unsupported version",
+			&protocol.Frame{Version: protocol.ProtocolVersion + 1, MsgType: 'i', Payload: []byte("v2")},
+			nil, protocol.ErrBadVersion},
+		{"bad magic",
+			good,
+			func(rb *RingBuffer) { rb.buf[2] ^= 0xFF }, // first magic byte of slot 0
+			protocol.ErrBadMagic},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rb := NewRingBuffer(Config{Name: "preamble", BufferSize: 1024, SlotCount: 4})
+			if err := rb.Write(c.write); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			if c.corrupt != nil {
+				c.corrupt(rb)
+			}
+			if err := rb.Write(good); err != nil {
+				t.Fatalf("Write(good): %v", err)
+			}
+
+			f, err := rb.Read()
+			if !errors.Is(err, c.wantErr) {
+				t.Fatalf("Read() = (%+v, %v), want error %v", f, err, c.wantErr)
+			}
+			f, err = rb.Read()
+			if err != nil || f == nil || string(f.Payload) != "ok" {
+				t.Fatalf("Read() after rejected slot = (%+v, %v), want the next frame", f, err)
+			}
+		})
+	}
+}
