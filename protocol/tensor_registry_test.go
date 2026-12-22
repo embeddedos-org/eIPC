@@ -5,6 +5,8 @@ package protocol_test
 
 import (
 	"errors"
+	"fmt"
+	"math/rand"
 	"testing"
 
 	"github.com/embeddedos-org/eipc/protocol"
@@ -144,5 +146,45 @@ func TestTensorRegistrySpans(t *testing.T) {
 	}
 	if got := r.Spans("other"); len(got) != 1 {
 		t.Errorf("Spans(other) = %d, want 1", len(got))
+	}
+}
+
+// Spans on a segment with no live spans returns an empty, non-nil
+// slice, both for a segment never seen and one emptied by Deregister.
+func TestTensorRegistrySpansEmptyNotNil(t *testing.T) {
+	r := protocol.NewTensorRegistry()
+	if got := r.Spans("never"); got == nil || len(got) != 0 {
+		t.Fatalf("Spans(never) = %#v, want empty non-nil", got)
+	}
+	if err := r.Register(registryDescriptor("seg", 0, 64)); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if !r.Deregister("seg", 0) {
+		t.Fatal("deregister = false")
+	}
+	if got := r.Spans("seg"); got == nil || len(got) != 0 {
+		t.Fatalf("Spans(seg) after deregister = %#v, want empty non-nil", got)
+	}
+}
+
+// BenchmarkTensorRegistrySpans lists a segment whose n spans were
+// registered in a fixed shuffled order, so every call sorts.
+func BenchmarkTensorRegistrySpans(b *testing.B) {
+	for _, n := range []int{16, 1000} {
+		b.Run(fmt.Sprintf("spans=%d", n), func(b *testing.B) {
+			r := protocol.NewTensorRegistry()
+			for _, j := range rand.New(rand.NewSource(1)).Perm(n) {
+				if err := r.Register(registryDescriptor("seg", uint64(j)*64, 64)); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if got := r.Spans("seg"); len(got) != n {
+					b.Fatalf("Spans = %d, want %d", len(got), n)
+				}
+			}
+		})
 	}
 }

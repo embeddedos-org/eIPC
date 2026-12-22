@@ -99,6 +99,16 @@ func (r *TensorRegistry) Spans(shmName string) []TensorDescriptor {
 	for i, s := range live {
 		out[i] = s.desc
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Offset < out[j].Offset })
+	sort.Sort(descsByOffset(out))
 	return out
 }
+
+// descsByOffset sorts descriptors by Offset. Live offsets in a
+// segment are unique, so any sort yields the same order. Unlike
+// sort.Slice it needs no reflection swapper or closure, and unlike
+// slices.SortFunc its comparisons do not copy whole descriptors.
+type descsByOffset []TensorDescriptor
+
+func (s descsByOffset) Len() int           { return len(s) }
+func (s descsByOffset) Less(i, j int) bool { return s[i].Offset < s[j].Offset }
+func (s descsByOffset) Swap(i, j int)      { s[i], s[j] = s[j], s[i] }
