@@ -5,6 +5,7 @@ package protocol_test
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -132,4 +133,31 @@ func TestDecodeBadMagic(t *testing.T) {
 	if err == nil {
 		t.Error("expected error for bad magic")
 	}
+}
+
+func ExampleDecodeBytes() {
+	sent := &protocol.Frame{
+		Version: protocol.ProtocolVersion,
+		MsgType: 'i',
+		Header:  []byte(`{"service_id":"demo"}`),
+		Payload: []byte("hello"),
+	}
+	var wire bytes.Buffer
+	if err := sent.Encode(&wire); err != nil {
+		fmt.Println("encode:", err)
+		return
+	}
+
+	f, err := protocol.DecodeBytes(wire.Bytes())
+	if err != nil {
+		fmt.Println("decode:", err)
+		return
+	}
+	fmt.Printf("%c %s %s\n", f.MsgType, f.Header, f.Payload)
+
+	_, err = protocol.DecodeBytes(wire.Bytes()[:20])
+	fmt.Println(err)
+	// Output:
+	// i {"service_id":"demo"} hello
+	// read header: unexpected EOF
 }

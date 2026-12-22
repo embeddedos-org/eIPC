@@ -133,6 +133,77 @@ func Decode(r io.Reader) (*Frame, error) {
 	return f, nil
 }
 
+// DecodeBytes decodes a frame from buf, which holds the frame's wire
+// bytes. It makes the same checks in the same order as Decode and
+// returns the same errors (Decode on a reader over buf), but the Header,
+// Payload and MAC of the returned frame are subslices of buf instead of
+// copies. Each has cap == len, so appending to one cannot overwrite
+// another. The caller must not modify buf while the frame is in use.
+// Bytes after the frame are ignored, as with Decode. See
+// ExampleDecodeBytes.
+func DecodeBytes(buf []byte) (*Frame, error) {
+	preamble, rest, err := takeFull(buf, FrameFixedSize)
+	if err != nil {
+		return nil, fmt.Errorf("read preamble: %w", err)
+	}
+
+	magic := binary.BigEndian.Uint32(preamble[0:4])
+	if magic != MagicBytes {
+		return nil, ErrBadMagic
+	}
+
+	version := binary.BigEndian.Uint16(preamble[4:6])
+	if version != ProtocolVersion {
+		return nil, ErrBadVersion
+	}
+
+	f := &Frame{
+		Version: version,
+		MsgType: preamble[6],
+		Flags:   preamble[7],
+	}
+
+	headerLen := binary.BigEndian.Uint32(preamble[8:12])
+	payloadLen := binary.BigEndian.Uint32(preamble[12:16])
+
+	if uint64(headerLen)+uint64(payloadLen) > uint64(MaxFrameSize) {
+		return nil, ErrFrameTooLarge
+	}
+
+	if headerLen > 0 {
+		if f.Header, rest, err = takeFull(rest, int(headerLen)); err != nil {
+			return nil, fmt.Errorf("read header: %w", err)
+		}
+	}
+
+	if payloadLen > 0 {
+		if f.Payload, rest, err = takeFull(rest, int(payloadLen)); err != nil {
+			return nil, fmt.Errorf("read payload: %w", err)
+		}
+	}
+
+	if f.Flags&FlagHMAC != 0 {
+		if f.MAC, _, err = takeFull(rest, MACSize); err != nil {
+			return nil, fmt.Errorf("read mac: %w", err)
+		}
+	}
+
+	return f, nil
+}
+
+// takeFull splits the first n (> 0) bytes off buf, failing the way
+// io.ReadFull does on a reader over buf: io.EOF when buf is empty and
+// io.ErrUnexpectedEOF when it holds fewer than n bytes.
+func takeFull(buf []byte, n int) (field, rest []byte, err error) {
+	if len(buf) == 0 {
+		return nil, buf, io.EOF
+	}
+	if len(buf) < n {
+		return nil, buf, io.ErrUnexpectedEOF
+	}
+	return buf[:n:n], buf[n:], nil
+}
+
 // SignableBytes returns the portion of the frame that is covered by the MAC
 // (everything except the MAC itself).
 func (f *Frame) SignableBytes() []byte {
