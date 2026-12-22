@@ -5,6 +5,8 @@ package protocol_test
 
 import (
 	"errors"
+	"fmt"
+	"math/rand"
 	"testing"
 
 	"github.com/embeddedos-org/eipc/protocol"
@@ -144,5 +146,55 @@ func TestTensorRegistrySpans(t *testing.T) {
 	}
 	if got := r.Spans("other"); len(got) != 1 {
 		t.Errorf("Spans(other) = %d, want 1", len(got))
+	}
+}
+
+// The overlap error names the first live span, in registration
+// order, that the new span intersects. Here [64, 128) was
+// registered before [0, 64), so it is the one reported even though
+// it is not the lowest-offset intersecting span.
+func TestTensorRegistryOverlapErrorNamesFirstRegistered(t *testing.T) {
+	r := protocol.NewTensorRegistry()
+	for _, d := range []protocol.TensorDescriptor{
+		registryDescriptor("seg", 64, 64),
+		registryDescriptor("seg", 0, 64),
+		registryDescriptor("seg", 128, 64),
+	} {
+		if err := r.Register(d); err != nil {
+			t.Fatalf("register %+v: %v", d, err)
+		}
+	}
+	err := r.Register(registryDescriptor("seg", 0, 192))
+	want := `eipc: tensor span overlaps a registered span: [0, 192) intersects live span [64, 128) in segment "seg"`
+	if err == nil || err.Error() != want {
+		t.Fatalf("register overlapping = %v, want %q", err, want)
+	}
+}
+
+// BenchmarkTensorRegistryRegister fills one segment with n adjacent
+// spans, registered in a fixed shuffled order, then probes one
+// overlapping span so the error path is measured too.
+func BenchmarkTensorRegistryRegister(b *testing.B) {
+	for _, n := range []int{1000, 10000} {
+		b.Run(fmt.Sprintf("spans=%d", n), func(b *testing.B) {
+			descs := make([]protocol.TensorDescriptor, n)
+			for i, j := range rand.New(rand.NewSource(1)).Perm(n) {
+				descs[i] = registryDescriptor("seg", uint64(j)*64, 64)
+			}
+			overlap := registryDescriptor("seg", 32, 64)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				r := protocol.NewTensorRegistry()
+				for _, d := range descs {
+					if err := r.Register(d); err != nil {
+						b.Fatal(err)
+					}
+				}
+				if err := r.Register(overlap); err == nil {
+					b.Fatal("overlapping register succeeded")
+				}
+			}
+		})
 	}
 }

@@ -5,6 +5,7 @@ package protocol
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -24,7 +25,14 @@ import (
 // handed out twice.
 type TensorRegistry struct {
 	mu    sync.Mutex
-	spans map[string][]registeredSpan
+	spans map[string][]registeredSpan // per segment, in registration order
+	// index holds the same spans per segment, sorted by offset, so
+	// Register finds an overlap by binary search instead of scanning
+	// every live span. Live spans are disjoint, so the index is
+	// sorted by end as well. Entries are small, which keeps the
+	// sorted insert cheap.
+	index map[string][]spanKey
+	seq   uint64 // registration counter, orders index entries by age
 }
 
 type registeredSpan struct {
@@ -33,9 +41,18 @@ type registeredSpan struct {
 	desc   TensorDescriptor
 }
 
+type spanKey struct {
+	offset uint64
+	size   uint64
+	seq    uint64
+}
+
 // NewTensorRegistry returns an empty registry.
 func NewTensorRegistry() *TensorRegistry {
-	return &TensorRegistry{spans: make(map[string][]registeredSpan)}
+	return &TensorRegistry{
+		spans: make(map[string][]registeredSpan),
+		index: make(map[string][]spanKey),
+	}
 }
 
 // Register validates d and records its span as live in its segment.
@@ -59,14 +76,31 @@ func (r *TensorRegistry) Register(d TensorDescriptor) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	live := r.spans[d.ShmName]
-	for _, s := range live {
-		if d.Offset < s.offset+s.size && s.offset < d.Offset+d.Size {
-			return fmt.Errorf("%w: [%d, %d) intersects live span [%d, %d) in segment %q",
-				ErrTensorOverlap, d.Offset, d.Offset+d.Size, s.offset, s.offset+s.size, d.ShmName)
-		}
+	idx := r.index[d.ShmName]
+	end := d.Offset + d.Size
+	// idx[i] is the first live span ending after d starts. The spans
+	// intersecting d are the run idx[i:j] that also start before d
+	// ends; when it is empty, inserting d at i keeps idx sorted.
+	i := sort.Search(len(idx), func(k int) bool { return idx[k].offset+idx[k].size > d.Offset })
+	j := i
+	for j < len(idx) && idx[j].offset < end {
+		j++
 	}
-	r.spans[d.ShmName] = append(live, registeredSpan{offset: d.Offset, size: d.Size, desc: d})
+	if j > i {
+		// Report the earliest-registered intersecting span, as a
+		// scan in registration order would.
+		first := idx[i]
+		for _, s := range idx[i+1 : j] {
+			if s.seq < first.seq {
+				first = s
+			}
+		}
+		return fmt.Errorf("%w: [%d, %d) intersects live span [%d, %d) in segment %q",
+			ErrTensorOverlap, d.Offset, end, first.offset, first.offset+first.size, d.ShmName)
+	}
+	r.seq++
+	r.index[d.ShmName] = slices.Insert(idx, i, spanKey{offset: d.Offset, size: d.Size, seq: r.seq})
+	r.spans[d.ShmName] = append(r.spans[d.ShmName], registeredSpan{offset: d.Offset, size: d.Size, desc: d})
 	return nil
 }
 
@@ -81,6 +115,9 @@ func (r *TensorRegistry) Deregister(shmName string, offset uint64) bool {
 	for i, s := range live {
 		if s.offset == offset {
 			r.spans[shmName] = append(live[:i], live[i+1:]...)
+			idx := r.index[shmName]
+			k := sort.Search(len(idx), func(k int) bool { return idx[k].offset >= offset })
+			r.index[shmName] = slices.Delete(idx, k, k+1)
 			return true
 		}
 	}
