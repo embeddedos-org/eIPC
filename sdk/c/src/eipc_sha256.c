@@ -44,17 +44,19 @@ typedef struct {
     size_t   block_len;
 } sha256_ctx;
 
-static void sha256_transform(sha256_ctx *ctx) {
+/* Compress one 64-byte block into ctx->state. The block is read from
+ * `block`, which is either ctx->block or a full block of caller input. */
+static void sha256_transform(sha256_ctx *ctx, const uint8_t *block) {
     uint32_t w[64];
     uint32_t a, b, c, d, e, f, g, h;
     uint32_t t1, t2;
     int i;
 
     for (i = 0; i < 16; i++) {
-        w[i] = ((uint32_t)ctx->block[i * 4] << 24) |
-               ((uint32_t)ctx->block[i * 4 + 1] << 16) |
-               ((uint32_t)ctx->block[i * 4 + 2] << 8) |
-               ((uint32_t)ctx->block[i * 4 + 3]);
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               ((uint32_t)block[i * 4 + 3]);
     }
     for (i = 16; i < 64; i++) {
         w[i] = SIG1(w[i - 2]) + w[i - 7] + SIG0(w[i - 15]) + w[i - 16];
@@ -88,14 +90,36 @@ static void sha256_init(sha256_ctx *ctx) {
 }
 
 static void sha256_update(sha256_ctx *ctx, const uint8_t *data, size_t len) {
-    size_t i;
-    for (i = 0; i < len; i++) {
-        ctx->block[ctx->block_len++] = data[i];
-        if (ctx->block_len == 64) {
-            sha256_transform(ctx);
-            ctx->total_bits += 512;
-            ctx->block_len = 0;
-        }
+    size_t take;
+
+    /* Top up a partially filled block first. */
+    if (ctx->block_len > 0 && len > 0) {
+        take = 64 - ctx->block_len;
+        if (take > len)
+            take = len;
+        memcpy(ctx->block + ctx->block_len, data, take);
+        ctx->block_len += take;
+        data += take;
+        len -= take;
+        if (ctx->block_len < 64)
+            return;
+        sha256_transform(ctx, ctx->block);
+        ctx->total_bits += 512;
+        ctx->block_len = 0;
+    }
+
+    /* Whole blocks straight from the input, without copying. */
+    while (len >= 64) {
+        sha256_transform(ctx, data);
+        ctx->total_bits += 512;
+        data += 64;
+        len -= 64;
+    }
+
+    /* Keep the tail (< 64 bytes) for the next update or final. */
+    if (len > 0) {
+        memcpy(ctx->block, data, len);
+        ctx->block_len = len;
     }
 }
 
@@ -114,7 +138,7 @@ static void sha256_final(sha256_ctx *ctx, uint8_t hash[32]) {
     } else {
         while (ctx->block_len < 64)
             ctx->block[ctx->block_len++] = 0x00;
-        sha256_transform(ctx);
+        sha256_transform(ctx, ctx->block);
         memset(ctx->block, 0, 56);
     }
 
@@ -126,7 +150,7 @@ static void sha256_final(sha256_ctx *ctx, uint8_t hash[32]) {
     ctx->block[61] = (uint8_t)(total_bits >> 16);
     ctx->block[62] = (uint8_t)(total_bits >> 8);
     ctx->block[63] = (uint8_t)(total_bits);
-    sha256_transform(ctx);
+    sha256_transform(ctx, ctx->block);
 
     for (i = 0; i < 8; i++) {
         hash[i * 4]     = (uint8_t)(ctx->state[i] >> 24);

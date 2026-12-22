@@ -109,6 +109,66 @@ static void test_hmac_known_vector(void) {
     PASS(name);
 }
 
+static void check_hmac(const char *name,
+                       const uint8_t *key, size_t key_len,
+                       const uint8_t *data, size_t data_len,
+                       const char *expected_hex) {
+    uint8_t mac[EIPC_MAC_SIZE];
+    char hex[2 * EIPC_MAC_SIZE + 1];
+    int i;
+
+    TEST(name);
+    eipc_hmac_sign(key, key_len, data, data_len, mac);
+    for (i = 0; i < EIPC_MAC_SIZE; i++)
+        snprintf(hex + i * 2, 3, "%02x", mac[i]);
+    if (strcmp(hex, expected_hex) != 0) {
+        printf("    computed: %s\n    expected: %s\n", hex, expected_hex);
+        FAIL(name, "MAC does not match RFC 4231 test vector");
+        return;
+    }
+    if (!eipc_hmac_verify(key, key_len, data, data_len, mac)) {
+        FAIL(name, "verify returned false for the RFC 4231 MAC");
+        return;
+    }
+    PASS(name);
+}
+
+/* RFC 4231 test cases 1, 3, 4, 6 and 7 (HMAC-SHA256). Case 2 is
+ * test_hmac_known_vector above; case 5 is a truncated MAC, which this
+ * API does not produce. Cases 6 and 7 use a 131-byte key (hashed first)
+ * and case 7 has multi-block data. */
+static void test_hmac_rfc4231(void) {
+    uint8_t key[131];
+    uint8_t data[50];
+    size_t i;
+    const char *tc6 = "Test Using Larger Than Block-Size Key - Hash Key First";
+    const char *tc7 =
+        "This is a test using a larger than block-size key and a larger "
+        "than block-size data. The key needs to be hashed before being "
+        "used by the HMAC algorithm.";
+
+    memset(key, 0x0b, 20);
+    check_hmac("hmac_rfc4231_tc1", key, 20, (const uint8_t *)"Hi There", 8,
+        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+
+    memset(key, 0xaa, 20);
+    memset(data, 0xdd, 50);
+    check_hmac("hmac_rfc4231_tc3", key, 20, data, 50,
+        "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe");
+
+    for (i = 0; i < 25; i++)
+        key[i] = (uint8_t)(i + 1);
+    memset(data, 0xcd, 50);
+    check_hmac("hmac_rfc4231_tc4", key, 25, data, 50,
+        "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b");
+
+    memset(key, 0xaa, 131);
+    check_hmac("hmac_rfc4231_tc6", key, 131, (const uint8_t *)tc6, strlen(tc6),
+        "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    check_hmac("hmac_rfc4231_tc7", key, 131, (const uint8_t *)tc7, strlen(tc7),
+        "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2");
+}
+
 int main(void) {
     printf("=== EIPC HMAC Tests ===\n");
 
@@ -116,6 +176,7 @@ int main(void) {
     test_hmac_tampered_data();
     test_hmac_wrong_key();
     test_hmac_known_vector();
+    test_hmac_rfc4231();
 
     printf("\nResults: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail > 0 ? 1 : 0;
