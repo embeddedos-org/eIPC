@@ -9,6 +9,7 @@
  */
 
 #include "eipc.h"
+#include "eipc_json_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -226,6 +227,10 @@ done:
     return di;
 }
 
+size_t eipc_json_escape(const char *src, char *dst, size_t dst_size) {
+    return json_escape(src, dst, dst_size);
+}
+
 /* ---------- Header JSON ---------- */
 
 eipc_status_t eipc_header_to_json(const eipc_header_t *hdr,
@@ -421,19 +426,23 @@ eipc_status_t eipc_ack_to_json(const eipc_ack_t *ack,
                                char *buf, size_t buf_size,
                                size_t *out_len) {
     int n;
+    char escaped_request[EIPC_REQUEST_ID_MAX * 2];
+    char escaped_status[sizeof(ack->status) * 2];
     char escaped_error[512];
 
     if (!ack || !buf || !out_len)
         return EIPC_ERR_INVALID;
 
+    json_escape(ack->request_id, escaped_request, sizeof(escaped_request));
+    json_escape(ack->status, escaped_status, sizeof(escaped_status));
     json_escape(ack->error, escaped_error, sizeof(escaped_error));
 
     n = snprintf(buf, buf_size,
         "{\"request_id\":\"%s\","
         "\"status\":\"%s\","
         "\"error\":\"%s\"}",
-        ack->request_id,
-        ack->status,
+        escaped_request,
+        escaped_status,
         escaped_error);
 
     if (n < 0 || (size_t)n >= buf_size)

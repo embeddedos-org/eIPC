@@ -8,6 +8,7 @@
  */
 
 #include "eipc.h"
+#include "eipc_json_internal.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +116,8 @@ eipc_status_t eipc_server_send_ack(eipc_conn_t *conn, const char *request_id,
     eipc_frame_t frame;
     char header_json[EIPC_MAX_HEADER];
     char payload_json[EIPC_MAX_PAYLOAD];
+    char escaped_request[EIPC_MAX_PAYLOAD];
+    char escaped_status[EIPC_MAX_PAYLOAD];
     int plen;
     size_t signable_len;
     eipc_status_t rc;
@@ -143,9 +146,16 @@ eipc_status_t eipc_server_send_ack(eipc_conn_t *conn, const char *request_id,
         frame.header_len = (uint32_t)hdr_written;
     }
 
+    /* Escape the caller's strings: a quote in either one ended the JSON
+     * string early and the rest was read back as keys. An escape cut short
+     * by a full buffer leaves at most 2 bytes free, so the payload below
+     * cannot fit and the truncated value never goes into the frame. */
+    eipc_json_escape(request_id ? request_id : "", escaped_request,
+                     sizeof(escaped_request));
+    eipc_json_escape(status, escaped_status, sizeof(escaped_status));
     plen = snprintf(payload_json, sizeof(payload_json),
         "{\"request_id\":\"%s\",\"status\":\"%s\",\"error\":\"\"}",
-        request_id ? request_id : "", status);
+        escaped_request, escaped_status);
     if (plen > 0 && (size_t)plen < sizeof(payload_json)) {
         memcpy(frame.payload, payload_json, (size_t)plen);
         frame.payload_len = (uint32_t)plen;
