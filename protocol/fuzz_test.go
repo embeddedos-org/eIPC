@@ -6,6 +6,9 @@ package protocol
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"io"
+	"reflect"
 	"testing"
 )
 
@@ -98,6 +101,73 @@ func FuzzTensorDescriptor(f *testing.F) {
 		}
 		if err := d2.Validate(); err != nil {
 			t.Fatalf("round-tripped descriptor no longer validates: %v", err)
+		}
+	})
+}
+
+// FuzzDecodeBytesMatchesDecode checks that DecodeBytes returns the same
+// frame and the same error as Decode on a reader over the same bytes.
+func FuzzDecodeBytesMatchesDecode(f *testing.F) {
+	signed := &Frame{
+		Version: ProtocolVersion,
+		MsgType: 'i',
+		Flags:   FlagHMAC,
+		Header:  []byte(`{"service_id":"test"}`),
+		Payload: []byte(`{"intent":"move"}`),
+		MAC:     bytes.Repeat([]byte{0xA5}, MACSize),
+	}
+	var enc bytes.Buffer
+	if err := signed.Encode(&enc); err != nil {
+		f.Fatalf("seed encode: %v", err)
+	}
+	wire := enc.Bytes()
+	// Every truncation point: preamble, header, payload and MAC each
+	// fail with EOF at their start and unexpected EOF part-way through.
+	for i := 0; i <= len(wire); i++ {
+		f.Add(wire[:i])
+	}
+	f.Add(append(append([]byte{}, wire...), "trailing"...))
+	empty := make([]byte, FrameFixedSize)
+	binary.BigEndian.PutUint32(empty[0:4], MagicBytes)
+	binary.BigEndian.PutUint16(empty[4:6], ProtocolVersion)
+	f.Add(empty)
+	tooLarge := append([]byte{}, empty...)
+	binary.BigEndian.PutUint32(tooLarge[8:12], MaxFrameSize)
+	binary.BigEndian.PutUint32(tooLarge[12:16], 1)
+	f.Add(tooLarge)
+	badVersion := append([]byte{}, empty...)
+	badVersion[5] = 9
+	f.Add(badVersion)
+	f.Add([]byte{0xff, 0xfe, 0xfd, 0xfc, 0x00, 0x01})
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		want, wantErr := Decode(bytes.NewReader(data))
+		got, gotErr := DecodeBytes(data)
+
+		if (wantErr == nil) != (gotErr == nil) {
+			t.Fatalf("Decode err = %v, DecodeBytes err = %v", wantErr, gotErr)
+		}
+		if wantErr != nil {
+			if gotErr.Error() != wantErr.Error() {
+				t.Fatalf("error text: DecodeBytes %q, Decode %q", gotErr, wantErr)
+			}
+			for _, target := range []error{io.EOF, io.ErrUnexpectedEOF, ErrBadMagic, ErrBadVersion, ErrFrameTooLarge} {
+				if errors.Is(gotErr, target) != errors.Is(wantErr, target) {
+					t.Fatalf("errors.Is(%v): DecodeBytes %v, Decode %v", target, errors.Is(gotErr, target), errors.Is(wantErr, target))
+				}
+			}
+			if got != nil {
+				t.Fatalf("DecodeBytes returned a frame with error %v", gotErr)
+			}
+			return
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("frame: DecodeBytes %+v, Decode %+v", got, want)
+		}
+		for name, field := range map[string][]byte{"Header": got.Header, "Payload": got.Payload, "MAC": got.MAC} {
+			if cap(field) != len(field) {
+				t.Fatalf("%s: cap %d != len %d", name, cap(field), len(field))
+			}
 		}
 	})
 }

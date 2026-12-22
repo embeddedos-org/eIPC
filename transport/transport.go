@@ -97,7 +97,9 @@ func (c *ConnWrapper) Receive() (*protocol.Frame, error) {
 		return nil, fmt.Errorf("read frame: %w", err)
 	}
 
-	return protocol.Decode(io.Reader(newBytesReader(frameBuf)))
+	// frameBuf is private to this call, so the frame can use it directly
+	// instead of Decode copying every field out of it again.
+	return protocol.DecodeBytes(frameBuf)
 }
 
 // RemoteAddr returns the remote address string.
@@ -129,23 +131,4 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 func (b *limitedBuffer) Bytes() []byte {
 	return b.data
-}
-
-// bytesReader wraps a byte slice as an io.Reader.
-type bytesReader struct {
-	data []byte
-	pos  int
-}
-
-func newBytesReader(data []byte) *bytesReader {
-	return &bytesReader{data: data}
-}
-
-func (r *bytesReader) Read(p []byte) (int, error) {
-	if r.pos >= len(r.data) {
-		return 0, io.EOF
-	}
-	n := copy(p, r.data[r.pos:])
-	r.pos += n
-	return n, nil
 }
