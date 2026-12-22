@@ -24,3 +24,17 @@ add_test(NAME test_eipc_easy COMMAND test_eipc_easy)
 add_executable(test_timestamp test_timestamp.c)
 target_link_libraries(test_timestamp eipc_c)
 add_test(NAME test_timestamp COMMAND test_timestamp)
+
+# eipc_sha256() is internal (src/eipc_sha256.h), so this test needs the
+# library's private include directory.
+add_executable(test_sha256 test_sha256.c)
+target_include_directories(test_sha256 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test_sha256 eipc_c)
+add_test(NAME test_sha256 COMMAND test_sha256)
+
+# Uses the internal incremental SHA-256 (src/eipc_sha256.h), so it needs
+# the library's private include directory.
+add_executable(test_hmac_streaming test_hmac_streaming.c)
+target_include_directories(test_hmac_streaming PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+target_link_libraries(test_hmac_streaming eipc_c)
+add_test(NAME test_hmac_streaming COMMAND test_hmac_streaming)
