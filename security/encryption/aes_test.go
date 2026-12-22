@@ -5,6 +5,8 @@ package encryption
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"io"
 	"testing"
@@ -164,5 +166,85 @@ func TestEncrypt_UniqueNonces(t *testing.T) {
 
 	if bytes.Equal(ct1, ct2) {
 		t.Error("two encryptions of same data should produce different ciphertexts (different nonces)")
+	}
+}
+
+// TestEncrypt_OutputFormat pins the [nonce:12][ciphertext+tag] layout by
+// opening Encrypt's output with crypto/cipher directly.
+func TestEncrypt_OutputFormat(t *testing.T) {
+	key := make([]byte, KeySize)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	for _, n := range []int{0, 1, 64, 4096} {
+		plaintext := bytes.Repeat([]byte{0xA5}, n)
+		ct, err := Encrypt(key, plaintext)
+		if err != nil {
+			t.Fatalf("Encrypt(%d bytes): %v", n, err)
+		}
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gcm, err := cipher.NewGCM(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := NonceSize + n + gcm.Overhead(); len(ct) != want {
+			t.Fatalf("len(Encrypt(%d bytes)) = %d, want %d", n, len(ct), want)
+		}
+		got, err := gcm.Open(nil, ct[:NonceSize], ct[NonceSize:], nil)
+		if err != nil {
+			t.Fatalf("stdlib Open of Encrypt(%d bytes): %v", n, err)
+		}
+		if !bytes.Equal(got, plaintext) {
+			t.Fatalf("stdlib Open of Encrypt(%d bytes) returned different plaintext", n)
+		}
+	}
+}
+
+var benchSizes = []struct {
+	name string
+	size int
+}{
+	{"64B", 64},
+	{"4KB", 4 << 10},
+	{"64KB", 64 << 10},
+}
+
+func BenchmarkEncrypt(b *testing.B) {
+	key := make([]byte, KeySize)
+	for _, s := range benchSizes {
+		b.Run(s.name, func(b *testing.B) {
+			plaintext := make([]byte, s.size)
+			b.SetBytes(int64(s.size))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := Encrypt(key, plaintext); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkDecrypt(b *testing.B) {
+	key := make([]byte, KeySize)
+	for _, s := range benchSizes {
+		b.Run(s.name, func(b *testing.B) {
+			ct, err := Encrypt(key, make([]byte, s.size))
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.SetBytes(int64(s.size))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := Decrypt(key, ct); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
