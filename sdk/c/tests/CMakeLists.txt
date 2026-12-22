@@ -24,3 +24,7 @@ add_test(NAME test_eipc_easy COMMAND test_eipc_easy)
 add_executable(test_timestamp test_timestamp.c)
 target_link_libraries(test_timestamp eipc_c)
 add_test(NAME test_timestamp COMMAND test_timestamp)
+
+add_executable(test_server_ack_size test_server_ack_size.c)
+target_link_libraries(test_server_ack_size eipc_c)
+add_test(NAME test_server_ack_size COMMAND test_server_ack_size)
