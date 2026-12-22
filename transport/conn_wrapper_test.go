@@ -4,8 +4,10 @@
 package transport
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -137,5 +139,99 @@ func TestConnWrapperRejectsOversizedLengthPrefix(t *testing.T) {
 	_, err := serverWrapper.Receive()
 	if err == nil || !strings.Contains(err.Error(), "frame too large") {
 		t.Fatalf("expected a frame too large error, got %v", err)
+	}
+}
+
+// Send's wire bytes are a 4-byte big-endian length followed by exactly
+// what Frame.Encode writes.
+func TestConnWrapperSendWireBytes(t *testing.T) {
+	frames := []*protocol.Frame{
+		{Version: protocol.ProtocolVersion, MsgType: 'a'},
+		{Version: protocol.ProtocolVersion, MsgType: 'i', Header: []byte("{}"), Payload: []byte("hello")},
+		{Version: protocol.ProtocolVersion, MsgType: 'c', Flags: protocol.FlagHMAC, Header: []byte("{}"), Payload: []byte("signed"), MAC: bytes.Repeat([]byte{0x5A}, protocol.MACSize)},
+		// FlagHMAC with a short MAC: Encode writes no MAC at all.
+		{Version: protocol.ProtocolVersion, MsgType: 'c', Flags: protocol.FlagHMAC, Payload: []byte("x"), MAC: []byte{1, 2, 3}},
+		{Version: protocol.ProtocolVersion, MsgType: 'd', Payload: make([]byte, 64<<10)},
+	}
+	for i, frame := range frames {
+		var enc bytes.Buffer
+		if err := frame.Encode(&enc); err != nil {
+			t.Fatalf("frame %d: Encode: %v", i, err)
+		}
+		want := make([]byte, 4, 4+enc.Len())
+		binary.BigEndian.PutUint32(want, uint32(enc.Len()))
+		want = append(want, enc.Bytes()...)
+
+		server, client := net.Pipe()
+		got := make(chan []byte, 1)
+		go func() {
+			b, _ := io.ReadAll(server)
+			got <- b
+		}()
+		if err := NewConnWrapper(client).Send(frame); err != nil {
+			t.Fatalf("frame %d: Send: %v", i, err)
+		}
+		client.Close()
+		if b := <-got; !bytes.Equal(b, want) {
+			t.Errorf("frame %d: wire bytes differ: got %d bytes, want %d", i, len(b), len(want))
+		}
+		server.Close()
+	}
+}
+
+// failingConn accepts the first limit bytes written to it, then fails.
+type failingConn struct {
+	net.Conn
+	limit   int
+	written int
+	writes  int
+}
+
+var errWriteFailed = errors.New("write failed")
+
+func (c *failingConn) Write(p []byte) (int, error) {
+	c.writes++
+	room := c.limit - c.written
+	if room >= len(p) {
+		c.written += len(p)
+		return len(p), nil
+	}
+	if room < 0 {
+		room = 0
+	}
+	c.written += room
+	return room, errWriteFailed
+}
+
+// A write failure inside the length prefix is reported as "write
+// length", one after it as "write frame", and an oversized frame fails
+// before anything is written.
+func TestConnWrapperSendErrors(t *testing.T) {
+	frame := &protocol.Frame{Version: protocol.ProtocolVersion, MsgType: 'i', Header: []byte("{}"), Payload: []byte("hello")}
+	tests := []struct {
+		limit int
+		want  string
+	}{
+		{0, "write length: write failed"},
+		{2, "write length: write failed"},
+		{4, "write frame: write failed"},
+		{10, "write frame: write failed"},
+	}
+	for _, tt := range tests {
+		conn := &failingConn{limit: tt.limit}
+		err := NewConnWrapper(conn).Send(frame)
+		if err == nil || err.Error() != tt.want || !errors.Is(err, errWriteFailed) {
+			t.Errorf("limit %d: err = %v, want %q", tt.limit, err, tt.want)
+		}
+	}
+
+	oversized := &protocol.Frame{Version: protocol.ProtocolVersion, Header: []byte("h"), Payload: make([]byte, int(protocol.MaxFrameSize))}
+	conn := &failingConn{limit: 1 << 30}
+	err := NewConnWrapper(conn).Send(oversized)
+	if !errors.Is(err, protocol.ErrFrameTooLarge) || err.Error() != "encode frame: "+protocol.ErrFrameTooLarge.Error() {
+		t.Errorf("oversized: err = %v, want encode frame: %v", err, protocol.ErrFrameTooLarge)
+	}
+	if conn.writes != 0 {
+		t.Errorf("oversized: %d writes, want 0", conn.writes)
 	}
 }

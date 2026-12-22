@@ -58,27 +58,41 @@ func NewConnWrapper(conn net.Conn) *ConnWrapper {
 }
 
 // Send writes a length-prefixed frame to the connection.
+//
+// The 4-byte length prefix and the encoded frame go out in one Write
+// from one buffer sized up front. A failure before the whole prefix is
+// written is reported as "write length", any later failure as "write
+// frame".
 func (c *ConnWrapper) Send(frame *protocol.Frame) error {
-	var frameBuf []byte
-	{
-		// Encode frame to intermediate buffer to get length
-		buf := &limitedBuffer{}
-		if err := frame.Encode(buf); err != nil {
-			return fmt.Errorf("encode frame: %w", err)
-		}
-		frameBuf = buf.Bytes()
+	// Encode after a 4-byte gap for the length prefix.
+	buf := &limitedBuffer{data: make([]byte, 4, 4+encodedSize(frame))}
+	if err := frame.Encode(buf); err != nil {
+		return fmt.Errorf("encode frame: %w", err)
 	}
+	wire := buf.Bytes()
+	binary.BigEndian.PutUint32(wire[:4], uint32(len(wire)-4))
 
-	// Write 4-byte length prefix
-	lenBuf := make([]byte, 4)
-	binary.BigEndian.PutUint32(lenBuf, uint32(len(frameBuf)))
-	if _, err := c.conn.Write(lenBuf); err != nil {
-		return fmt.Errorf("write length: %w", err)
-	}
-	if _, err := c.conn.Write(frameBuf); err != nil {
+	if n, err := c.conn.Write(wire); err != nil {
+		if n < 4 {
+			return fmt.Errorf("write length: %w", err)
+		}
 		return fmt.Errorf("write frame: %w", err)
 	}
 	return nil
+}
+
+// encodedSize returns the number of bytes Frame.Encode writes for f, or
+// 0 when Encode will reject f as too large so nothing is allocated for
+// it. It only sizes a buffer; the bytes come from Encode itself.
+func encodedSize(f *protocol.Frame) int {
+	if uint64(len(f.Header))+uint64(len(f.Payload)) > uint64(protocol.MaxFrameSize) {
+		return 0
+	}
+	n := protocol.FrameFixedSize + len(f.Header) + len(f.Payload)
+	if f.Flags&protocol.FlagHMAC != 0 && len(f.MAC) == protocol.MACSize {
+		n += protocol.MACSize
+	}
+	return n
 }
 
 // Receive reads a length-prefixed frame from the connection.
