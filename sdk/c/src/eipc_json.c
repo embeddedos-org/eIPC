@@ -461,49 +461,140 @@ eipc_status_t eipc_ack_from_json(const char *json, size_t json_len,
 
 /* ---------- Tool Request JSON ---------- */
 
+/* Size of the args object the encoder used to build on the stack; the
+ * same limit still applies (see eipc_tool_request_to_json). */
+#define TOOL_ARGS_JSON_MAX 2048
+
+/* For each byte json_escape() escapes, the character written after the
+ * backslash; 0 for bytes it copies unchanged. */
+static const char tool_escape_char[256] = {
+    ['"'] = '"', ['\\'] = '\\', ['\n'] = 'n', ['\r'] = 'r', ['\t'] = 't',
+};
+
+/* Length json_escape(src, tmp, cap) would produce. */
+static size_t tool_escaped_len(const char *src, size_t cap) {
+    size_t di = 0;
+
+    for (; *src && di < cap - 1; src++) {
+        if (tool_escape_char[(unsigned char)*src] == 0) {
+            di++;
+        } else {
+            if (di + 2 >= cap) break;
+            di += 2;
+        }
+    }
+    return di;
+}
+
+/* Appends to buf the way one snprintf(buf, size, ...) call fills it: at
+ * most size - 1 bytes, then a NUL. full is set as soon as a byte does not
+ * fit, which is exactly when snprintf's return value would reach size. */
+typedef struct {
+    char  *buf;
+    size_t size;
+    size_t len;
+    int    full;
+} tool_out_t;
+
+static void tool_out_bytes(tool_out_t *o, const char *s, size_t n) {
+    size_t room;
+
+    if (o->full) return;
+    room = o->size - 1 - o->len;
+    if (n > room) {
+        memcpy(o->buf + o->len, s, room);
+        o->len += room;
+        o->full = 1;
+        return;
+    }
+    memcpy(o->buf + o->len, s, n);
+    o->len += n;
+}
+
+/* Append src escaped exactly as json_escape(src, tmp, cap) writes it. */
+static void tool_out_escaped(tool_out_t *o, const char *src, size_t cap) {
+    char *dst;
+    size_t room, di = 0;
+
+    if (o->full) return;
+    dst = o->buf + o->len;
+    room = o->size - 1 - o->len;
+    while (*src && di < cap - 1) {
+        char e = tool_escape_char[(unsigned char)*src];
+
+        if (e == 0) {
+            if (di == room) { o->full = 1; break; }
+            dst[di++] = *src;
+        } else {
+            if (di + 2 >= cap) break;
+            if (di == room) { o->full = 1; break; }
+            dst[di++] = '\\';
+            if (di == room) { o->full = 1; break; }
+            dst[di++] = e;
+        }
+        src++;
+    }
+    o->len += di;
+}
+
+#define tool_out_lit(o, lit) tool_out_bytes((o), (lit), sizeof(lit) - 1)
+
+/* Writes the JSON straight into buf. It used to escape every argument into
+ * stack buffers, snprintf them into a 2048-byte args buffer, and snprintf
+ * that again into buf. The output and the error cases are unchanged: the
+ * first pass applies the old args-buffer limit (EIPC_ERR_BUFFER before buf
+ * is touched), and the second pass fills buf as the old final snprintf did
+ * (EIPC_ERR_BUFFER, with buf cut to buf_size - 1 bytes, when it does not
+ * fit). */
 eipc_status_t eipc_tool_request_to_json(const eipc_tool_request_t *req,
                                         char *buf, size_t buf_size,
                                         size_t *out_len) {
-    int n;
-    char args_json[2048];
-    size_t ai = 0;
+    tool_out_t o;
+    size_t ai = 1; /* bytes of the args object so far: the '{' */
     int i;
 
     if (!req || !buf || !out_len)
         return EIPC_ERR_INVALID;
 
-    args_json[ai++] = '{';
     for (i = 0; i < req->arg_count && i < EIPC_MAX_TOOL_ARGS; i++) {
-        char ek[128], ev[256];
-        int written;
+        size_t entry;
 
         if (i > 0)
-            args_json[ai++] = ',';
-
-        json_escape(req->args[i].key, ek, sizeof(ek));
-        json_escape(req->args[i].value, ev, sizeof(ev));
-
-        written = snprintf(args_json + ai, sizeof(args_json) - ai,
-                          "\"%s\":\"%s\"", ek, ev);
-        if (written < 0 || (size_t)written >= sizeof(args_json) - ai)
+            ai++; /* ',' */
+        entry = tool_escaped_len(req->args[i].key, 128) +
+                tool_escaped_len(req->args[i].value, 256) + 5;
+        if (entry >= TOOL_ARGS_JSON_MAX - ai)
             return EIPC_ERR_BUFFER;
-        ai += (size_t)written;
+        ai += entry;
     }
-    args_json[ai++] = '}';
-    args_json[ai] = '\0';
 
-    n = snprintf(buf, buf_size,
-        "{\"tool\":\"%s\","
-        "\"args\":%s,"
-        "\"permission\":\"%s\"}",
-        req->tool,
-        args_json,
-        req->permission);
-
-    if (n < 0 || (size_t)n >= buf_size)
+    if (buf_size == 0)
         return EIPC_ERR_BUFFER;
 
-    *out_len = (size_t)n;
+    o.buf = buf;
+    o.size = buf_size;
+    o.len = 0;
+    o.full = 0;
+    tool_out_lit(&o, "{\"tool\":\"");
+    tool_out_bytes(&o, req->tool, strlen(req->tool));
+    tool_out_lit(&o, "\",\"args\":{");
+    for (i = 0; i < req->arg_count && i < EIPC_MAX_TOOL_ARGS; i++) {
+        if (i > 0)
+            tool_out_lit(&o, ",");
+        tool_out_lit(&o, "\"");
+        tool_out_escaped(&o, req->args[i].key, 128);
+        tool_out_lit(&o, "\":\"");
+        tool_out_escaped(&o, req->args[i].value, 256);
+        tool_out_lit(&o, "\"");
+    }
+    tool_out_lit(&o, "},\"permission\":\"");
+    tool_out_bytes(&o, req->permission, strlen(req->permission));
+    tool_out_lit(&o, "\"}");
+
+    buf[o.len] = '\0';
+    if (o.full)
+        return EIPC_ERR_BUFFER;
+    *out_len = o.len;
     return EIPC_OK;
 }
 

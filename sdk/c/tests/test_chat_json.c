@@ -159,6 +159,136 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* ---- Golden bytes for eipc_tool_request_to_json ----
+ * Argument keys and values are escaped (" \ \n \r \t); tool and permission
+ * are copied as they are; at most EIPC_MAX_TOOL_ARGS arguments are used. */
+static int test_tool_request_json_golden(void) {
+    static eipc_tool_request_t req;
+    char json[2048];
+    size_t written = 0;
+
+    memset(&req, 0, sizeof(req));
+    strcpy(req.tool, "fs.read");
+    strcpy(req.permission, "fs:read");
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK, "no args");
+    ASSERT(strcmp(json, "{\"tool\":\"fs.read\",\"args\":{},\"permission\":\"fs:read\"}") == 0,
+           "no args bytes");
+    ASSERT(written == strlen(json), "no args length");
+
+    req.arg_count = -3;
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK, "negative count");
+    ASSERT(strcmp(json, "{\"tool\":\"fs.read\",\"args\":{},\"permission\":\"fs:read\"}") == 0,
+           "negative count bytes");
+
+    strcpy(req.tool, "t\"x\\");
+    strcpy(req.permission, "p\n\xc3\xa9");
+    strcpy(req.args[0].key, "pa\"th");
+    strcpy(req.args[0].value, "C:\\tmp\\a b\n\r\t\x01\xe2\x82\xac");
+    strcpy(req.args[1].key, "");
+    strcpy(req.args[1].value, "");
+    strcpy(req.args[2].key, "mode");
+    strcpy(req.args[2].value, "r");
+    req.arg_count = 3;
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK, "escaped args");
+    ASSERT(strcmp(json, "{\"tool\":\"t\"x\\\",\"args\":{"
+                        "\"pa\\\"th\":\"C:\\\\tmp\\\\a b\\n\\r\\t\x01\xe2\x82\xac\","
+                        "\"\":\"\",\"mode\":\"r\"},"
+                        "\"permission\":\"p\n\xc3\xa9\"}") == 0,
+           "escaped args bytes, tool and permission raw");
+    ASSERT(written == strlen(json), "escaped args length");
+    return 0;
+}
+
+/* arg_count above EIPC_MAX_TOOL_ARGS uses the first EIPC_MAX_TOOL_ARGS. */
+static int test_tool_request_json_max_args(void) {
+    static eipc_tool_request_t req;
+    static char json[8192], want[8192];
+    size_t written = 0, pos = 0;
+    int i;
+
+    memset(&req, 0, sizeof(req));
+    strcpy(req.tool, "t");
+    for (i = 0; i < EIPC_MAX_TOOL_ARGS; i++) {
+        snprintf(req.args[i].key, sizeof(req.args[i].key), "key%02d", i);
+        snprintf(req.args[i].value, sizeof(req.args[i].value), "v\"%d", i);
+    }
+    req.arg_count = EIPC_MAX_TOOL_ARGS + 5;
+    pos += (size_t)sprintf(want + pos, "{\"tool\":\"t\",\"args\":{");
+    for (i = 0; i < EIPC_MAX_TOOL_ARGS; i++)
+        pos += (size_t)sprintf(want + pos, "%s\"key%02d\":\"v\\\"%d\"", i ? "," : "", i, i);
+    pos += (size_t)sprintf(want + pos, "},\"permission\":\"\"}");
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK, "16 args");
+    ASSERT(written == pos && strcmp(json, want) == 0, "16 args bytes");
+    return 0;
+}
+
+/* Output buffer boundary: buf_size == len + 1 fits; buf_size == len is
+ * EIPC_ERR_BUFFER with *written untouched and buf cut to buf_size - 1
+ * bytes plus a NUL (as snprintf leaves it); buf_size 0 is not written.
+ * Arguments longer than the internal args limit are EIPC_ERR_BUFFER
+ * before buf is touched, however large buf is. */
+static int test_tool_request_json_buffer_boundary(void) {
+    static eipc_tool_request_t req;
+    static char full[8192], json[8192];
+    size_t len, written;
+    int i;
+
+    memset(&req, 0, sizeof(req));
+    strcpy(req.tool, "net.get");
+    strcpy(req.permission, "net");
+    strcpy(req.args[0].key, "url");
+    strcpy(req.args[0].value, "http://x/\"q\"");
+    req.arg_count = 1;
+    ASSERT(eipc_tool_request_to_json(&req, full, sizeof(full), &written) == EIPC_OK, "reference");
+    len = written;
+
+    memset(json, 'x', sizeof(json));
+    ASSERT(eipc_tool_request_to_json(&req, json, len + 1, &written) == EIPC_OK, "exactly fits");
+    ASSERT(written == len && memcmp(json, full, len + 1) == 0, "exact-fit bytes");
+
+    memset(json, 'x', sizeof(json));
+    written = 12345;
+    ASSERT(eipc_tool_request_to_json(&req, json, len, &written) == EIPC_ERR_BUFFER, "one byte short");
+    ASSERT(written == 12345, "written untouched");
+    ASSERT(memcmp(json, full, len - 1) == 0 && json[len - 1] == '\0' && json[len] == 'x',
+           "cut like snprintf");
+
+    memset(json, 'x', sizeof(json));
+    ASSERT(eipc_tool_request_to_json(&req, json, 0, &written) == EIPC_ERR_BUFFER, "zero size");
+    ASSERT(json[0] == 'x', "zero size not written");
+
+    /* 8 args of 255 escaped-to-two-byte characters: far over the limit. */
+    for (i = 0; i < 8; i++) {
+        snprintf(req.args[i].key, sizeof(req.args[i].key), "k%d", i);
+        memset(req.args[i].value, '"', sizeof(req.args[i].value) - 1);
+    }
+    req.arg_count = 8;
+    memset(json, 'x', sizeof(json));
+    written = 12345;
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_ERR_BUFFER,
+           "args over the limit");
+    ASSERT(written == 12345 && json[0] == 'x', "args error leaves buf untouched");
+
+    /* At the args limit: "{" + 8 x "\"kN\":\"v...\"" + 7 commas is 64 bytes
+     * plus the values. With seven 255-byte values, a last value of 197
+     * bytes ends the arguments at 2046 bytes and fits; 199 bytes would end
+     * them at 2048 and is rejected. (198, ending at 2047, is the case
+     * fixed separately for the args buffer overrun.) */
+    for (i = 0; i < 8; i++)
+        memset(req.args[i].value, 'v', 255);
+    memset(req.args[7].value + 197, 0, sizeof(req.args[7].value) - 197);
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_OK,
+           "arguments of 2046 bytes fit");
+    ASSERT(written == strlen(json) && strstr(json, "},\"permission\":\"net\"}") != NULL,
+           "arguments of 2046 bytes encoded");
+    memset(req.args[7].value, 'v', 199);
+    written = 12345;
+    ASSERT(eipc_tool_request_to_json(&req, json, sizeof(json), &written) == EIPC_ERR_BUFFER,
+           "arguments of 2048 bytes rejected");
+    ASSERT(written == 12345, "written untouched on args error");
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +297,9 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_tool_request_json_golden);
+    RUN(test_tool_request_json_max_args);
+    RUN(test_tool_request_json_buffer_boundary);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }
