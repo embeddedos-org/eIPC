@@ -49,12 +49,19 @@ func (b *Broker) Subscribe(sub *Subscriber) error {
 	return nil
 }
 
+// Unsubscribe removes the subscriber and closes its endpoint. The
+// endpoint is closed after the broker lock is released so that a slow
+// Close (which may do I/O) does not stall Route, Fanout or Subscribers.
+// Only the caller that removed the entry closes it.
 func (b *Broker) Unsubscribe(serviceID string) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if sub, ok := b.subscribers[serviceID]; ok {
-		sub.Endpoint.Close()
+	sub, ok := b.subscribers[serviceID]
+	if ok {
 		delete(b.subscribers, serviceID)
+	}
+	b.mu.Unlock()
+	if ok {
+		sub.Endpoint.Close()
 	}
 }
 
