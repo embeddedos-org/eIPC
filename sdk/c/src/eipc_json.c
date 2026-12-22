@@ -489,6 +489,11 @@ eipc_status_t eipc_tool_request_to_json(const eipc_tool_request_t *req,
             return EIPC_ERR_BUFFER;
         ai += (size_t)written;
     }
+    /* The closing brace and the NUL need two more bytes. The loop can stop
+     * with ai == sizeof(args_json) - 1, and writing both then put the NUL
+     * one byte past the end of args_json. */
+    if (ai + 2 > sizeof(args_json))
+        return EIPC_ERR_BUFFER;
     args_json[ai++] = '}';
     args_json[ai] = '\0';
 
