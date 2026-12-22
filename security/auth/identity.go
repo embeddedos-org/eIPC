@@ -4,6 +4,7 @@
 package auth
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -58,6 +59,8 @@ const DefaultChallengeTTL = 5 * time.Minute
 
 // NewAuthenticator creates an authenticator with the given shared secret.
 // knownServices maps service IDs to their allowed capability sets.
+// Both are copied; changing them afterwards does not affect the
+// authenticator.
 func NewAuthenticator(sharedSecret []byte, knownServices map[string][]string) *Authenticator {
 	known := make(map[string][]string, len(knownServices))
 	for k, v := range knownServices {
@@ -66,7 +69,7 @@ func NewAuthenticator(sharedSecret []byte, knownServices map[string][]string) *A
 		known[k] = caps
 	}
 	return &Authenticator{
-		sharedSecret:      sharedSecret,
+		sharedSecret:      bytes.Clone(sharedSecret),
 		knownServices:     known,
 		activeSessions:    make(map[string]*PeerIdentity),
 		pendingChallenges: make(map[string]*Challenge),
@@ -245,9 +248,11 @@ func (a *Authenticator) ValidateSession(token string) (*PeerIdentity, error) {
 	return peer, nil
 }
 
-// SharedSecret returns the shared HMAC key for message signing.
+// SharedSecret returns a copy of the shared HMAC key for message signing.
+// The caller may change or wipe the returned slice; the authenticator
+// keeps verifying with its own copy.
 func (a *Authenticator) SharedSecret() []byte {
-	return a.sharedSecret
+	return bytes.Clone(a.sharedSecret)
 }
 
 // RevokeSession removes a session.
