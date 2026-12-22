@@ -18,6 +18,7 @@ func BenchmarkFrameEncode(b *testing.B) {
 		MAC:     make([]byte, MACSize),
 	}
 
+	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		var buf bytes.Buffer
@@ -39,6 +40,7 @@ func BenchmarkFrameDecode(b *testing.B) {
 	_ = frame.Encode(&buf)
 	encoded := buf.Bytes()
 
+	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		r := bytes.NewReader(encoded)
@@ -55,6 +57,7 @@ func BenchmarkSignableBytes(b *testing.B) {
 		Payload: []byte(`{"intent":"move"}`),
 	}
 
+	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		frame.SignableBytes()
