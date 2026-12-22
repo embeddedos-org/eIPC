@@ -159,6 +159,59 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* Fill buf with json padded by spaces to exactly len bytes (no NUL inside),
+ * then put tail right after it. */
+static void fill_unterminated(char *buf, size_t len, const char *json, const char *tail) {
+    size_t jl = strlen(json);
+    memcpy(buf, json, jl);
+    memset(buf + jl, ' ', len - jl);
+    memcpy(buf + len, tail, strlen(tail) + 1);
+}
+
+/* The decoders ignored json_len and scanned to a NUL. A frame header or
+ * payload that fills its whole array has no NUL, so the scan read on past
+ * json_len and took keys from the bytes after it. */
+static int test_from_json_stops_at_json_len(void) {
+    static char buf[EIPC_MAX_PAYLOAD + 64];
+    static eipc_chat_request_t req;
+    static eipc_chat_response_t resp;
+    eipc_header_t hdr;
+    eipc_intent_t intent;
+    eipc_ack_t ack;
+    const char *after = ",\"capability\":\"leak\",\"user_prompt\":\"leak\","
+                        "\"response\":\"leak\",\"intent\":\"leak\",\"error\":\"leak\"}";
+
+    /* A full-size header: EIPC_MAX_HEADER bytes, no terminator. */
+    fill_unterminated(buf, EIPC_MAX_HEADER, "{\"service_id\":\"svc\",\"priority\":1", after);
+    ASSERT(eipc_header_from_json(buf, EIPC_MAX_HEADER, &hdr) == EIPC_OK, "header deserialize");
+    ASSERT(strcmp(hdr.service_id, "svc") == 0 && hdr.priority == 1, "header fields inside json_len");
+    ASSERT(hdr.capability[0] == '\0', "header capability not read past json_len");
+
+    /* Full-size payloads: EIPC_MAX_PAYLOAD bytes, no terminator. */
+    fill_unterminated(buf, EIPC_MAX_PAYLOAD, "{\"session_id\":\"s\",\"max_tokens\":5", after);
+    ASSERT(eipc_chat_request_from_json(buf, EIPC_MAX_PAYLOAD, &req) == EIPC_OK, "chat request");
+    ASSERT(strcmp(req.session_id, "s") == 0 && req.max_tokens == 5, "chat request fields");
+    ASSERT(req.user_prompt[0] == '\0', "user_prompt not read past json_len");
+    ASSERT(eipc_chat_response_from_json(buf, EIPC_MAX_PAYLOAD, &resp) == EIPC_OK, "chat response");
+    ASSERT(resp.response[0] == '\0', "response not read past json_len");
+    ASSERT(eipc_intent_from_json(buf, EIPC_MAX_PAYLOAD, &intent) == EIPC_OK, "intent");
+    ASSERT(intent.intent[0] == '\0', "intent not read past json_len");
+    ASSERT(eipc_ack_from_json(buf, EIPC_MAX_PAYLOAD, &ack) == EIPC_OK, "ack");
+    ASSERT(ack.error[0] == '\0', "ack error not read past json_len");
+
+    /* A string value cut off by json_len ends there too. */
+    fill_unterminated(buf, 20, "{\"intent\":\"abcdefghi", "jkl\"}");
+    ASSERT(eipc_intent_from_json(buf, 20, &intent) == EIPC_OK, "cut intent");
+    ASSERT(strcmp(intent.intent, "abcdefghi") == 0, "string value ends at json_len");
+
+    /* More than one frame's worth is rejected, not parsed past. */
+    ASSERT(eipc_header_from_json(buf, EIPC_MAX_HEADER + 1, &hdr) == EIPC_ERR_FRAME_TOO_LARGE,
+           "header longer than EIPC_MAX_HEADER");
+    ASSERT(eipc_ack_from_json(buf, EIPC_MAX_PAYLOAD + 1, &ack) == EIPC_ERR_FRAME_TOO_LARGE,
+           "payload longer than EIPC_MAX_PAYLOAD");
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +220,7 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_from_json_stops_at_json_len);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }

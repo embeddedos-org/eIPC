@@ -186,6 +186,20 @@ static int json_find_float(const char *json, const char *key, float *out) {
     return 0;
 }
 
+/* The json_len bytes at json as a C string in buf, or NULL if they do not
+ * fit. The scans above run to a NUL, and the decoders used to hand them
+ * json unchanged: a frame header or payload that fills its whole array
+ * (EIPC_MAX_HEADER or EIPC_MAX_PAYLOAD bytes) has no NUL, so the scan ran
+ * past json_len into whatever followed it. */
+static const char *json_bounded(const char *json, size_t json_len,
+                                char *buf, size_t buf_size) {
+    if (json_len >= buf_size)
+        return NULL;
+    memcpy(buf, json, json_len);
+    buf[json_len] = '\0';
+    return buf;
+}
+
 /* ---------- JSON Escape Helper ---------- */
 
 static size_t json_escape(const char *src, char *dst, size_t dst_size) {
@@ -290,8 +304,10 @@ eipc_status_t eipc_chat_request_to_json(const eipc_chat_request_t *req,
 eipc_status_t eipc_chat_request_from_json(const char *json, size_t json_len,
                                           eipc_chat_request_t *req) {
     int ival;
-    (void)json_len;
+    char bounded[EIPC_MAX_PAYLOAD + 1];
     if (!json || !req) return EIPC_ERR_INVALID;
+    json = json_bounded(json, json_len, bounded, sizeof(bounded));
+    if (!json) return EIPC_ERR_FRAME_TOO_LARGE;
     memset(req, 0, sizeof(*req));
     json_find_string(json, "session_id", req->session_id, sizeof(req->session_id));
     json_find_string(json, "user_prompt", req->user_prompt, sizeof(req->user_prompt));
@@ -329,8 +345,10 @@ eipc_status_t eipc_chat_response_to_json(const eipc_chat_response_t *resp,
 eipc_status_t eipc_chat_response_from_json(const char *json, size_t json_len,
                                            eipc_chat_response_t *resp) {
     int ival;
-    (void)json_len;
+    char bounded[EIPC_MAX_PAYLOAD + 1];
     if (!json || !resp) return EIPC_ERR_INVALID;
+    json = json_bounded(json, json_len, bounded, sizeof(bounded));
+    if (!json) return EIPC_ERR_FRAME_TOO_LARGE;
     memset(resp, 0, sizeof(*resp));
     json_find_string(json, "session_id", resp->session_id, sizeof(resp->session_id));
     json_find_string(json, "response", resp->response, sizeof(resp->response));
@@ -343,10 +361,12 @@ eipc_status_t eipc_header_from_json(const char *json, size_t json_len,
                                     eipc_header_t *hdr) {
     uint64_t val;
     int ival;
-    (void)json_len;
+    char bounded[EIPC_MAX_HEADER + 1];
 
     if (!json || !hdr)
         return EIPC_ERR_INVALID;
+    json = json_bounded(json, json_len, bounded, sizeof(bounded));
+    if (!json) return EIPC_ERR_FRAME_TOO_LARGE;
 
     memset(hdr, 0, sizeof(*hdr));
 
@@ -401,10 +421,12 @@ eipc_status_t eipc_intent_to_json(const eipc_intent_t *intent,
 
 eipc_status_t eipc_intent_from_json(const char *json, size_t json_len,
                                     eipc_intent_t *intent) {
-    (void)json_len;
+    char bounded[EIPC_MAX_PAYLOAD + 1];
 
     if (!json || !intent)
         return EIPC_ERR_INVALID;
+    json = json_bounded(json, json_len, bounded, sizeof(bounded));
+    if (!json) return EIPC_ERR_FRAME_TOO_LARGE;
 
     memset(intent, 0, sizeof(*intent));
 
@@ -445,10 +467,12 @@ eipc_status_t eipc_ack_to_json(const eipc_ack_t *ack,
 
 eipc_status_t eipc_ack_from_json(const char *json, size_t json_len,
                                  eipc_ack_t *ack) {
-    (void)json_len;
+    char bounded[EIPC_MAX_PAYLOAD + 1];
 
     if (!json || !ack)
         return EIPC_ERR_INVALID;
+    json = json_bounded(json, json_len, bounded, sizeof(bounded));
+    if (!json) return EIPC_ERR_FRAME_TOO_LARGE;
 
     memset(ack, 0, sizeof(*ack));
 
