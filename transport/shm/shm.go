@@ -102,7 +102,9 @@ func (rb *RingBuffer) Write(frame *protocol.Frame) error {
 }
 
 // Read retrieves the next frame from the buffer.
-// Returns nil if the buffer is empty.
+// Returns nil if the buffer is empty. A slot whose magic or version
+// does not match is consumed and reported with protocol.ErrBadMagic or
+// protocol.ErrBadVersion, as protocol.Decode reports them.
 func (rb *RingBuffer) Read() (*protocol.Frame, error) {
 	rb.mu.Lock()
 	defer rb.mu.Unlock()
@@ -130,8 +132,17 @@ func (rb *RingBuffer) Read() (*protocol.Frame, error) {
 		return nil, fmt.Errorf("slot data too short (%d bytes)", length)
 	}
 
+	magic := uint32(data[0])<<24 | uint32(data[1])<<16 | uint32(data[2])<<8 | uint32(data[3])
+	if magic != protocol.MagicBytes {
+		return nil, protocol.ErrBadMagic
+	}
+	version := uint16(data[4])<<8 | uint16(data[5])
+	if version != protocol.ProtocolVersion {
+		return nil, protocol.ErrBadVersion
+	}
+
 	frame := &protocol.Frame{
-		Version: uint16(data[4])<<8 | uint16(data[5]),
+		Version: version,
 		MsgType: data[6],
 		Flags:   data[7],
 	}
