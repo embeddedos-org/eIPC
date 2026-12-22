@@ -73,8 +73,13 @@ func NewRingBuffer(cfg Config) *RingBuffer {
 }
 
 // Write places a frame into the next available slot.
-// Returns ErrBackpressure if the buffer is full.
+// Returns ErrBackpressure if the buffer is full, and
+// protocol.ErrFrameTooLarge if the frame's header and payload exceed
+// protocol.MaxFrameSize.
 func (rb *RingBuffer) Write(frame *protocol.Frame) error {
+	if uint64(len(frame.Header))+uint64(len(frame.Payload)) > uint64(protocol.MaxFrameSize) {
+		return protocol.ErrFrameTooLarge
+	}
 	data := frame.SignableBytes()
 	if len(data) > rb.slotSize-2 {
 		return fmt.Errorf("frame too large for slot (%d > %d)", len(data), rb.slotSize-2)
