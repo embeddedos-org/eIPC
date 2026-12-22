@@ -92,12 +92,52 @@ func (c *ConnWrapper) Receive() (*protocol.Frame, error) {
 		return nil, fmt.Errorf("frame too large: %d bytes", frameLen)
 	}
 
-	frameBuf := make([]byte, frameLen)
-	if _, err := io.ReadFull(c.conn, frameBuf); err != nil {
+	frameBuf, err := readFrameBody(c.conn, frameLen)
+	if err != nil {
 		return nil, fmt.Errorf("read frame: %w", err)
 	}
 
 	return protocol.Decode(io.Reader(newBytesReader(frameBuf)))
+}
+
+// frameProbeSize is how much of a frame body Receive buffers before the
+// peer has proven, by sending it, that the body is really coming.
+const frameProbeSize = 64 << 10
+
+// readFrameBody reads exactly frameLen bytes from r and fails the way
+// io.ReadFull(r, make([]byte, frameLen)) does: io.EOF when no byte
+// arrives, io.ErrUnexpectedEOF when the body is cut short, any other
+// read error unchanged.
+//
+// The length prefix is peer-controlled, so allocating frameLen up front
+// lets four bytes pin up to maxEncodedFrameSize of memory per connection
+// (before authentication, too). A body larger than frameProbeSize is
+// therefore read in two steps: the first frameProbeSize bytes, and only
+// once they have arrived the full-size buffer for the rest.
+func readFrameBody(r io.Reader, frameLen uint32) ([]byte, error) {
+	if frameLen <= frameProbeSize {
+		buf := make([]byte, frameLen)
+		if _, err := io.ReadFull(r, buf); err != nil {
+			return nil, err
+		}
+		return buf, nil
+	}
+
+	probe := make([]byte, frameProbeSize)
+	if _, err := io.ReadFull(r, probe); err != nil {
+		return nil, err
+	}
+	buf := make([]byte, frameLen)
+	n := copy(buf, probe)
+	if _, err := io.ReadFull(r, buf[n:]); err != nil {
+		// Part of the body has already been read, so running out now is
+		// an unexpected EOF, as it is for a single io.ReadFull.
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	return buf, nil
 }
 
 // RemoteAddr returns the remote address string.
