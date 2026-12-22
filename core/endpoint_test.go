@@ -235,3 +235,42 @@ func TestUnsecuredEndpointAcceptsUnsignedFrame(t *testing.T) {
 		t.Fatalf("unsecured endpoint unexpectedly rejected unsigned frame: %v", err)
 	}
 }
+
+// TestMsgTypeByteRoundTrip checks that every wire type byte survives
+// decode and re-encode unchanged. A byte >= 0x80 that is not a known
+// type must not turn into a multi-byte UTF-8 string, or a received
+// message that is forwarded (for example by the broker) goes out with a
+// different type byte.
+func TestMsgTypeByteRoundTrip(t *testing.T) {
+	for i := 0; i < 256; i++ {
+		b := uint8(i)
+		if got := MsgTypeToByte(msgTypeFromByte(b)); got != b {
+			t.Errorf("MsgTypeToByte(msgTypeFromByte(0x%02x)) = 0x%02x, want 0x%02x", b, got, b)
+		}
+	}
+}
+
+// TestEndpointPreservesHighByteMessageType sends a custom one-byte type
+// >= 0x80 end to end and checks the receiver sees the same MessageType.
+func TestEndpointPreservesHighByteMessageType(t *testing.T) {
+	clientConn, serverConn := setupTCPPair(t)
+	defer clientConn.Close()
+	defer serverConn.Close()
+
+	hmacKey := []byte("test-secret-key-for-hmac-256bit!")
+	c := protocol.DefaultCodec()
+	clientEP := NewClientEndpoint(clientConn, c, hmacKey, "session-high-byte")
+	serverEP := NewServerEndpoint(serverConn, c, hmacKey)
+
+	custom := MessageType("\x80")
+	if err := clientEP.Send(NewMessage(custom, "svc", []byte(`{}`))); err != nil {
+		t.Fatalf("Send failed: %v", err)
+	}
+	received, err := serverEP.Receive()
+	if err != nil {
+		t.Fatalf("Receive failed: %v", err)
+	}
+	if received.Type != custom {
+		t.Errorf("type mismatch: got %q, want %q", received.Type, custom)
+	}
+}

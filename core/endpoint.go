@@ -353,7 +353,10 @@ func msgTypeFromByte(b uint8) MessageType {
 	case 'C':
 		return TypeComplete
 	default:
-		return MessageType(string(rune(b)))
+		// Keep the raw byte: string(rune(b)) would UTF-8 encode a byte
+		// >= 0x80 as two bytes, and MsgTypeToByte would then send back a
+		// different type byte.
+		return MessageType([]byte{b})
 	}
 }
 
