@@ -133,3 +133,24 @@ func TestConnectionCloseUnblocksReceive(t *testing.T) {
 		t.Errorf("Send on a closed connection wrote %d frame(s)", txBuf.Len())
 	}
 }
+
+// TestRingBufferWriteRejectsOversizeFrame is a regression test: a frame
+// over protocol.MaxFrameSize made SignableBytes return nil, so Write
+// stored an empty slot and returned nil, and the next Read failed with
+// "slot data too short".
+func TestRingBufferWriteRejectsOversizeFrame(t *testing.T) {
+	rb := NewRingBuffer(Config{Name: "oversize", BufferSize: 8192, SlotCount: 8})
+
+	frame := &protocol.Frame{
+		Version: protocol.ProtocolVersion,
+		MsgType: 'i',
+		Payload: make([]byte, protocol.MaxFrameSize+1),
+	}
+	err := rb.Write(frame)
+	if !errors.Is(err, protocol.ErrFrameTooLarge) {
+		t.Fatalf("Write(oversize frame) = %v, want %v", err, protocol.ErrFrameTooLarge)
+	}
+	if rb.Len() != 0 {
+		t.Errorf("Len() = %d after rejected Write, want 0", rb.Len())
+	}
+}
