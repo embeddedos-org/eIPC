@@ -27,6 +27,11 @@ type Broker struct {
 	audit       audit.Logger
 	router      *core.Router
 	running     bool
+	// ordered caches, per routed message type, the subscribers Route
+	// delivers to, already in delivery order. Entries are built under
+	// the write lock, never modified afterwards, and the whole map is
+	// dropped whenever subscribers or routes change.
+	ordered map[core.MessageType][]*Subscriber
 }
 
 func NewBroker(reg *registry.Registry, auditLogger audit.Logger) *Broker {
@@ -46,6 +51,7 @@ func (b *Broker) Subscribe(sub *Subscriber) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.subscribers[sub.ServiceID] = sub
+	b.ordered = nil
 	return nil
 }
 
@@ -55,6 +61,7 @@ func (b *Broker) Unsubscribe(serviceID string) {
 	if sub, ok := b.subscribers[serviceID]; ok {
 		sub.Endpoint.Close()
 		delete(b.subscribers, serviceID)
+		b.ordered = nil
 	}
 }
 
@@ -73,6 +80,7 @@ func (b *Broker) AddRoute(msgType core.MessageType, targets ...string) {
 		}
 	}
 	b.routes[msgType] = existing
+	b.ordered = nil
 }
 
 func (b *Broker) RemoveRoute(msgType core.MessageType, target string) {
@@ -82,6 +90,7 @@ func (b *Broker) RemoveRoute(msgType core.MessageType, target string) {
 	for i, t := range targets {
 		if t == target {
 			b.routes[msgType] = append(targets[:i], targets[i+1:]...)
+			b.ordered = nil
 			return
 		}
 	}
@@ -89,18 +98,15 @@ func (b *Broker) RemoveRoute(msgType core.MessageType, target string) {
 
 func (b *Broker) Route(msg core.Message) []RouteResult {
 	b.mu.RLock()
-	targets := b.routes[msg.Type]
-	subs := make([]*Subscriber, 0, len(targets))
-	for _, t := range targets {
-		if sub, ok := b.subscribers[t]; ok {
-			subs = append(subs, sub)
-		}
-	}
+	subs, cached := b.ordered[msg.Type]
+	_, routed := b.routes[msg.Type]
 	b.mu.RUnlock()
+	if !cached && routed {
+		subs = b.orderedSubscribers(msg.Type)
+	}
 	if len(subs) == 0 {
 		return nil
 	}
-	sortByPriority(subs)
 	results := make([]RouteResult, len(subs))
 	for i, sub := range subs {
 		err := sub.Endpoint.Send(msg)
@@ -166,6 +172,34 @@ func (b *Broker) Subscribers() []string {
 		ids = append(ids, id)
 	}
 	return ids
+}
+
+// orderedSubscribers returns the subscribers for msgType in delivery
+// order (route targets in route order, filtered to current subscribers,
+// stable-sorted by priority) and caches the result. Only message types
+// that have a route are cached, so the cache is bounded by AddRoute and
+// cannot be grown by message types chosen by peers.
+func (b *Broker) orderedSubscribers(msgType core.MessageType) []*Subscriber {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if subs, ok := b.ordered[msgType]; ok {
+		return subs
+	}
+	targets, routed := b.routes[msgType]
+	subs := make([]*Subscriber, 0, len(targets))
+	for _, t := range targets {
+		if sub, ok := b.subscribers[t]; ok {
+			subs = append(subs, sub)
+		}
+	}
+	sortByPriority(subs)
+	if routed {
+		if b.ordered == nil {
+			b.ordered = make(map[core.MessageType][]*Subscriber)
+		}
+		b.ordered[msgType] = subs
+	}
+	return subs
 }
 
 type RouteResult struct {
