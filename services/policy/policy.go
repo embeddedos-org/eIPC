@@ -5,6 +5,7 @@ package policy
 
 import (
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -112,7 +113,7 @@ func (e *Engine) Evaluate(req Request) Result {
 		if defaultDeny {
 			result.Allowed = false
 			result.Verdict = VerdictDeny
-			result.Reason = fmt.Sprintf("no rule for action %q, default deny", req.Action)
+			result.Reason = "no rule for action " + strconv.Quote(req.Action) + ", default deny"
 		} else {
 			result.Allowed = true
 			result.Verdict = VerdictAllow
@@ -124,8 +125,8 @@ func (e *Engine) Evaluate(req Request) Result {
 			if rule.Capability != "" && rule.Capability != req.Capability {
 				result.Allowed = false
 				result.Verdict = VerdictDeny
-				result.Reason = fmt.Sprintf("capability mismatch: need %q, have %q",
-					rule.Capability, req.Capability)
+				result.Reason = "capability mismatch: need " + strconv.Quote(rule.Capability) +
+					", have " + strconv.Quote(req.Capability)
 			} else {
 				result.Allowed = true
 				result.Verdict = VerdictAllow
@@ -134,7 +135,7 @@ func (e *Engine) Evaluate(req Request) Result {
 		case VerdictDeny:
 			result.Allowed = false
 			result.Verdict = VerdictDeny
-			result.Reason = fmt.Sprintf("denied by rule: %s", rule.Description)
+			result.Reason = "denied by rule: " + rule.Description
 		case VerdictConfirm:
 			result.Allowed = false
 			result.Verdict = VerdictConfirm
