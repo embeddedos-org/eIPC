@@ -40,7 +40,9 @@ func Encrypt(key, plaintext []byte) ([]byte, error) {
 		return nil, fmt.Errorf("create GCM: %w", err)
 	}
 
-	nonce := make([]byte, NonceSize)
+	// Room for the sealed output after the nonce, so Seal appends in
+	// place instead of reallocating and copying.
+	nonce := make([]byte, NonceSize, NonceSize+len(plaintext)+gcm.Overhead())
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, fmt.Errorf("generate nonce: %w", err)
 	}
