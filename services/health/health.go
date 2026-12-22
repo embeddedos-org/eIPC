@@ -52,6 +52,14 @@ func (s *Service) RecordHeartbeat(serviceID, status string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Update a known peer in place. Safe because readers only copy
+	// *PeerStatus under the read lock and the pointer never leaves the
+	// Service.
+	if p, ok := s.peers[serviceID]; ok {
+		p.Status = status
+		p.LastSeen = time.Now()
+		return
+	}
 	s.peers[serviceID] = &PeerStatus{
 		ServiceID: serviceID,
 		Status:    status,
