@@ -129,6 +129,20 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
+C SDK micro-benchmarks (opt-in, off by default and not part of ctest; build
+Release so the numbers describe optimised code):
+
+```bash
+cmake -S sdk/c -B build-bench -DCMAKE_BUILD_TYPE=Release -DEIPC_BUILD_BENCH=ON
+cmake --build build-bench --target bench_eipc
+./build-bench/bench/bench_eipc -count 10        # -benchtime MS, -filter TEXT
+```
+
+It times `eipc_hmac_sign` (64 B, 1 KB, 5 KB), `eipc_frame_encode`/`decode`,
+`eipc_chat_request_to_json`, and `eipc_transport_send_frame`/`recv_frame` over
+a loopback TCP connection, and prints one Go-benchmark-format line per
+repetition (usable with `benchstat`) followed by the median and minimum ns/op.
+
 The Python files under `tests/unit`, `tests/functional`, `tests/performance`
 and `tests/simulation` (run by `run_all_tests.py`) are self-contained and do
 not exercise the Go or C code; the Go `*_test.go` files and the C SDK tests

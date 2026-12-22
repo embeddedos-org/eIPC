@@ -90,3 +90,10 @@ if(BUILD_TESTING OR EIPC_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
+# Micro-benchmarks (opt-in; not built or run by default, not part of ctest).
+# See bench/bench_eipc.c for usage. Configure Release for meaningful numbers.
+option(EIPC_BUILD_BENCH "Build the C SDK micro-benchmark harness (sdk/c/bench)" OFF)
+if(EIPC_BUILD_BENCH)
+    add_subdirectory(bench)
+endif()
