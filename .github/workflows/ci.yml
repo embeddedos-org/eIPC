@@ -57,6 +57,8 @@ jobs:
   # -DBUILD_TESTING=ON is required: sdk/c/CMakeLists.txt only adds the
   # tests subdirectory when it (or EIPC_BUILD_TESTS) is set, and plain
   # `cmake` leaves BUILD_TESTING undefined, so ctest would find nothing.
+  # -DEIPC_BUILD_BENCH=ON only compiles sdk/c/bench (the opt-in
+  # micro-benchmark harness) so it keeps building; it is not run here.
   c-tests:
     name: C SDK tests (Debug)
     runs-on: ubuntu-22.04
@@ -64,7 +66,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Configure (Debug)
-        run: cmake -S sdk/c -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+        run: cmake -S sdk/c -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DEIPC_BUILD_BENCH=ON
 
       - name: Build
         run: cmake --build build
