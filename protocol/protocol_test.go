@@ -5,6 +5,9 @@ package protocol_test
 
 import (
 	"bytes"
+	"encoding/binary"
+	"errors"
+	"io"
 	"testing"
 	"time"
 
@@ -131,5 +134,102 @@ func TestDecodeBadMagic(t *testing.T) {
 	_, err := protocol.Decode(bytes.NewReader(data))
 	if err == nil {
 		t.Error("expected error for bad magic")
+	}
+}
+
+// decodePreamble builds a 16-byte frame preamble for Decode tests.
+func decodePreamble(flags uint8, headerLen, payloadLen uint32) []byte {
+	p := make([]byte, protocol.FrameFixedSize)
+	binary.BigEndian.PutUint32(p[0:4], protocol.MagicBytes)
+	binary.BigEndian.PutUint16(p[4:6], protocol.ProtocolVersion)
+	p[6] = 'i'
+	p[7] = flags
+	binary.BigEndian.PutUint32(p[8:12], headerLen)
+	binary.BigEndian.PutUint32(p[12:16], payloadLen)
+	return p
+}
+
+// Decode's error values, error text and the EOF / unexpected-EOF split
+// are part of its contract: callers match on them.
+func TestDecodeErrors(t *testing.T) {
+	cat := func(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+	badVersion := decodePreamble(0, 0, 0)
+	badVersion[5] = 2
+	mac := make([]byte, protocol.MACSize)
+
+	tests := []struct {
+		name    string
+		in      []byte
+		wantErr error
+		wantMsg string
+	}{
+		{"empty", nil, io.EOF, "read preamble: EOF"},
+		{"short preamble", []byte{0x45, 0x49, 0x50}, io.ErrUnexpectedEOF, "read preamble: unexpected EOF"},
+		{"bad magic", make([]byte, protocol.FrameFixedSize), protocol.ErrBadMagic, protocol.ErrBadMagic.Error()},
+		{"bad version", badVersion, protocol.ErrBadVersion, protocol.ErrBadVersion.Error()},
+		{"too large", decodePreamble(0, protocol.MaxFrameSize, 1), protocol.ErrFrameTooLarge, protocol.ErrFrameTooLarge.Error()},
+		{"no header", decodePreamble(0, 2, 0), io.EOF, "read header: EOF"},
+		{"short header", cat(decodePreamble(0, 2, 0), []byte("h")), io.ErrUnexpectedEOF, "read header: unexpected EOF"},
+		{"no payload", cat(decodePreamble(0, 2, 3), []byte("hd")), io.EOF, "read payload: EOF"},
+		{"short payload", cat(decodePreamble(0, 0, 3), []byte("pl")), io.ErrUnexpectedEOF, "read payload: unexpected EOF"},
+		{"no mac", cat(decodePreamble(protocol.FlagHMAC, 2, 3), []byte("hdpld")), io.EOF, "read mac: EOF"},
+		{"short mac", cat(decodePreamble(protocol.FlagHMAC, 0, 0), mac[:5]), io.ErrUnexpectedEOF, "read mac: unexpected EOF"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, err := protocol.Decode(bytes.NewReader(tt.in))
+			if f != nil {
+				t.Errorf("frame = %+v, want nil", f)
+			}
+			if err == nil {
+				t.Fatalf("err = nil, want %q", tt.wantMsg)
+			}
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("err = %v, want errors.Is %v", err, tt.wantErr)
+			}
+			if err.Error() != tt.wantMsg {
+				t.Errorf("err text = %q, want %q", err.Error(), tt.wantMsg)
+			}
+		})
+	}
+}
+
+// Empty fields decode as nil, and each decoded field has cap == len so
+// appending to one can never overwrite another.
+func TestDecodeFieldShapes(t *testing.T) {
+	f, err := protocol.Decode(bytes.NewReader(decodePreamble(0, 0, 0)))
+	if err != nil {
+		t.Fatalf("decode empty frame: %v", err)
+	}
+	if f.Header != nil || f.Payload != nil || f.MAC != nil {
+		t.Errorf("empty frame: Header=%v Payload=%v MAC=%v, want all nil", f.Header, f.Payload, f.MAC)
+	}
+
+	mac := bytes.Repeat([]byte{0xAA}, protocol.MACSize)
+	in := bytes.Join([][]byte{decodePreamble(protocol.FlagHMAC, 2, 3), []byte("hdpld"), mac, []byte("trailing")}, nil)
+	f, err = protocol.Decode(bytes.NewReader(in))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if string(f.Header) != "hd" || string(f.Payload) != "pld" || !bytes.Equal(f.MAC, mac) {
+		t.Fatalf("decoded Header=%q Payload=%q MAC=%x", f.Header, f.Payload, f.MAC)
+	}
+	for name, field := range map[string][]byte{"Header": f.Header, "Payload": f.Payload, "MAC": f.MAC} {
+		if cap(field) != len(field) {
+			t.Errorf("%s: cap = %d, len = %d, want equal", name, cap(field), len(field))
+		}
+	}
+	_ = append(f.Header, 'X', 'X', 'X')
+	_ = append(f.Payload, 'Y')
+	if string(f.Payload) != "pld" || !bytes.Equal(f.MAC, mac) {
+		t.Errorf("append to a field changed a neighbour: Payload=%q MAC=%x", f.Payload, f.MAC)
+	}
+
+	f, err = protocol.Decode(bytes.NewReader(bytes.Join([][]byte{decodePreamble(protocol.FlagHMAC, 0, 0), mac}, nil)))
+	if err != nil {
+		t.Fatalf("decode MAC-only frame: %v", err)
+	}
+	if f.Header != nil || f.Payload != nil || !bytes.Equal(f.MAC, mac) {
+		t.Errorf("MAC-only frame: Header=%v Payload=%v MAC=%x", f.Header, f.Payload, f.MAC)
 	}
 }

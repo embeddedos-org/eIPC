@@ -109,22 +109,34 @@ func Decode(r io.Reader) (*Frame, error) {
 		return nil, ErrFrameTooLarge
 	}
 
+	// One allocation backs header, payload and MAC. Each field is cut
+	// with a full slice expression so its capacity ends at its own
+	// length and an append to one field cannot overwrite the next.
+	macLen := 0
+	if f.Flags&FlagHMAC != 0 {
+		macLen = MACSize
+	}
+	h := int(headerLen)
+	p := h + int(payloadLen)
+	m := p + macLen
+	body := make([]byte, m)
+
 	if headerLen > 0 {
-		f.Header = make([]byte, headerLen)
+		f.Header = body[0:h:h]
 		if _, err := io.ReadFull(r, f.Header); err != nil {
 			return nil, fmt.Errorf("read header: %w", err)
 		}
 	}
 
 	if payloadLen > 0 {
-		f.Payload = make([]byte, payloadLen)
+		f.Payload = body[h:p:p]
 		if _, err := io.ReadFull(r, f.Payload); err != nil {
 			return nil, fmt.Errorf("read payload: %w", err)
 		}
 	}
 
 	if f.Flags&FlagHMAC != 0 {
-		f.MAC = make([]byte, MACSize)
+		f.MAC = body[p:m:m]
 		if _, err := io.ReadFull(r, f.MAC); err != nil {
 			return nil, fmt.Errorf("read mac: %w", err)
 		}
