@@ -121,8 +121,10 @@ func (rb *RingBuffer) Read() (*protocol.Frame, error) {
 	if length > rb.slotSize-2 {
 		return nil, fmt.Errorf("invalid slot length (%d)", length)
 	}
-	data := make([]byte, length)
-	copy(data, rb.buf[offset+2:offset+2+length])
+	// Parse straight from the slot: the lock is held until return, and
+	// Header and Payload below are copied out, so nothing returned aliases
+	// the ring.
+	data := rb.buf[offset+2 : offset+2+length]
 
 	rb.tail.Add(1)
 
