@@ -4,6 +4,7 @@
 package shm
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
 	"runtime"
@@ -75,9 +76,17 @@ func NewRingBuffer(cfg Config) *RingBuffer {
 // Write places a frame into the next available slot.
 // Returns ErrBackpressure if the buffer is full.
 func (rb *RingBuffer) Write(frame *protocol.Frame) error {
-	data := frame.SignableBytes()
-	if len(data) > rb.slotSize-2 {
-		return fmt.Errorf("frame too large for slot (%d > %d)", len(data), rb.slotSize-2)
+	// The slot holds a 2-byte length and then frame.SignableBytes(),
+	// encoded here straight into the slot instead of through a temporary
+	// copy. Like SignableBytes, a frame over protocol.MaxFrameSize encodes
+	// to zero bytes.
+	header, payload := frame.Header, frame.Payload
+	n := 0
+	if uint64(len(header))+uint64(len(payload)) <= uint64(protocol.MaxFrameSize) {
+		n = protocol.FrameFixedSize + len(header) + len(payload)
+	}
+	if n > rb.slotSize-2 {
+		return fmt.Errorf("frame too large for slot (%d > %d)", n, rb.slotSize-2)
 	}
 
 	rb.mu.Lock()
@@ -93,9 +102,20 @@ func (rb *RingBuffer) Write(frame *protocol.Frame) error {
 	idx := int(head % uint64(rb.slots))
 	offset := idx * rb.slotSize
 
-	rb.buf[offset] = byte(len(data) >> 8)
-	rb.buf[offset+1] = byte(len(data) & 0xFF)
-	copy(rb.buf[offset+2:], data)
+	rb.buf[offset] = byte(n >> 8)
+	rb.buf[offset+1] = byte(n & 0xFF)
+	if n > 0 {
+		data := rb.buf[offset+2 : offset+2+n]
+		binary.BigEndian.PutUint32(data[0:4], protocol.MagicBytes)
+		binary.BigEndian.PutUint16(data[4:6], frame.Version)
+		data[6] = frame.MsgType
+		data[7] = frame.Flags
+		binary.BigEndian.PutUint32(data[8:12], uint32(len(header)))
+		binary.BigEndian.PutUint32(data[12:16], uint32(len(payload)))
+		pos := protocol.FrameFixedSize
+		pos += copy(data[pos:], header)
+		copy(data[pos:], payload)
+	}
 
 	rb.head.Add(1)
 	return nil
