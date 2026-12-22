@@ -67,10 +67,21 @@ static size_t json_utf8(uint32_t cp, char *out) {
 static const char *json_find_value(const char *json, const char *key) {
     char pattern[128];
     const char *p = json;
+    size_t klen = strlen(key);
     size_t plen;
 
-    snprintf(pattern, sizeof(pattern), "\"%s\"", key);
-    plen = strlen(pattern);
+    /* pattern = "\"" key "\"", cut to sizeof(pattern) - 1 bytes exactly as
+     * snprintf(pattern, sizeof(pattern), "\"%s\"", key) cut it. Built with
+     * memcpy: eipc_header_from_json() does eight lookups per frame, and
+     * formatting the pattern with snprintf was a large share of each. */
+    if (klen > sizeof(pattern) - 2)
+        klen = sizeof(pattern) - 2;
+    pattern[0] = '"';
+    memcpy(pattern + 1, key, klen);
+    plen = klen + 1;
+    if (plen < sizeof(pattern) - 1)
+        pattern[plen++] = '"';
+    pattern[plen] = '\0';
     while ((p = strstr(p, pattern)) != NULL) {
         const char *v = p + plen;
         while (*v == ' ' || *v == '\t' || *v == '\n' || *v == '\r')
