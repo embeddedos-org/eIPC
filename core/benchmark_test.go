@@ -53,6 +53,34 @@ func BenchmarkRouterDispatchBatch(b *testing.B) {
 		{Type: TypeHeartbeat, Priority: PriorityP3, Payload: []byte(`{}`)},
 	}
 
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		router.DispatchBatch(msgs)
+	}
+}
+
+// BenchmarkRouterDispatchBatch64 dispatches a larger batch with all four
+// priority lanes interleaved.
+func BenchmarkRouterDispatchBatch64(b *testing.B) {
+	router := NewRouter()
+	router.Handle(TypeIntent, func(msg Message) (*Message, error) {
+		return nil, nil
+	})
+
+	msgs := make([]Message, 64)
+	for i := range msgs {
+		msgs[i] = Message{
+			Version:   ProtocolVersion,
+			Type:      TypeIntent,
+			Source:    "bench",
+			Timestamp: time.Now().UTC(),
+			Priority:  Priority((i * 7) % 4),
+			Payload:   []byte(`{"intent":"test"}`),
+		}
+	}
+
+	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		router.DispatchBatch(msgs)
