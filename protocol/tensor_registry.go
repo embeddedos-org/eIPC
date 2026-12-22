@@ -5,6 +5,7 @@ package protocol
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"sync"
 )
@@ -80,7 +81,17 @@ func (r *TensorRegistry) Deregister(shmName string, offset uint64) bool {
 	live := r.spans[shmName]
 	for i, s := range live {
 		if s.offset == offset {
-			r.spans[shmName] = append(live[:i], live[i+1:]...)
+			// slices.Delete zeroes the vacated tail slot so the removed
+			// descriptor's slices are not kept reachable, and an emptied
+			// segment's key is dropped so churn across many segment
+			// names does not grow the map. A missing key reads as an
+			// empty segment everywhere.
+			live = slices.Delete(live, i, i+1)
+			if len(live) == 0 {
+				delete(r.spans, shmName)
+			} else {
+				r.spans[shmName] = live
+			}
 			return true
 		}
 	}
