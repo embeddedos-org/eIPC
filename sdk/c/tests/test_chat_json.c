@@ -159,6 +159,30 @@ static int test_json_key_not_matched_in_value(void) {
     return 0;
 }
 
+/* A lookup matches the whole quoted key (a longer key sharing the prefix
+ * is skipped), allows whitespace around the colon, and the first "key":
+ * in the text wins when a key repeats. */
+static int test_json_key_lookup_exact_and_first(void) {
+    eipc_header_t hdr;
+    eipc_ack_t ack;
+
+    const char *h = "{\"session_id_x\":\"no\",\"session_id\" :\t\"yes\","
+                    "\"request_id\"\n:\r\n\"r-1\",\"sequence\":7,\"sequence\":9,"
+                    "\"capability\":\"first\",\"capability\":\"second\"}";
+    ASSERT(eipc_header_from_json(h, strlen(h), &hdr) == EIPC_OK, "header deserialize");
+    ASSERT(strcmp(hdr.session_id, "yes") == 0, "longer key with the same prefix skipped");
+    ASSERT(strcmp(hdr.request_id, "r-1") == 0, "whitespace around the colon");
+    ASSERT(hdr.sequence == 7, "first of two numbers wins");
+    ASSERT(strcmp(hdr.capability, "first") == 0, "first of two strings wins");
+    ASSERT(hdr.service_id[0] == '\0' && hdr.priority == 0, "missing keys left empty");
+
+    const char *a = "{\"status\":\"error\",\"request_id\":\"error\",\"error\" : \"boom\"}";
+    ASSERT(eipc_ack_from_json(a, strlen(a), &ack) == EIPC_OK, "ack deserialize");
+    ASSERT(strcmp(ack.request_id, "error") == 0, "request_id");
+    ASSERT(strcmp(ack.error, "boom") == 0, "key after two values equal to it");
+    return 0;
+}
+
 int main(void) {
     int p=0,f=0,t=0;
     printf("=== EIPC Chat JSON Tests ===\n\n");
@@ -167,6 +191,7 @@ int main(void) {
     RUN(test_chat_null_args);
     RUN(test_json_key_not_matched_in_value);
     RUN(test_json_string_escapes_decoded);
+    RUN(test_json_key_lookup_exact_and_first);
     printf("\n%d/%d passed, %d failed\n",p,t,f);
     return f>0?1:0;
 }
