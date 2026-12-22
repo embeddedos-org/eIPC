@@ -37,16 +37,9 @@ static const uint32_t K[64] = {
 #define SIG0(x) (ROTR(x, 7) ^ ROTR(x, 18) ^ ((x) >> 3))
 #define SIG1(x) (ROTR(x, 17) ^ ROTR(x, 19) ^ ((x) >> 10))
 
-typedef struct {
-    uint32_t state[8];
-    uint8_t  block[64];
-    uint64_t total_bits;
-    size_t   block_len;
-} sha256_ctx;
-
 /* Compress one 64-byte block into ctx->state. The block is read from
  * `block`, which is either ctx->block or a full block of caller input. */
-static void sha256_transform(sha256_ctx *ctx, const uint8_t *block) {
+static void sha256_transform(eipc_sha256_ctx *ctx, const uint8_t *block) {
     uint32_t w[64];
     uint32_t a, b, c, d, e, f, g, h;
     uint32_t t1, t2;
@@ -80,7 +73,7 @@ static void sha256_transform(sha256_ctx *ctx, const uint8_t *block) {
     ctx->state[6] += g; ctx->state[7] += h;
 }
 
-static void sha256_init(sha256_ctx *ctx) {
+void eipc_sha256_init(eipc_sha256_ctx *ctx) {
     ctx->state[0] = 0x6a09e667; ctx->state[1] = 0xbb67ae85;
     ctx->state[2] = 0x3c6ef372; ctx->state[3] = 0xa54ff53a;
     ctx->state[4] = 0x510e527f; ctx->state[5] = 0x9b05688c;
@@ -89,7 +82,7 @@ static void sha256_init(sha256_ctx *ctx) {
     ctx->block_len = 0;
 }
 
-static void sha256_update(sha256_ctx *ctx, const uint8_t *data, size_t len) {
+void eipc_sha256_update(eipc_sha256_ctx *ctx, const uint8_t *data, size_t len) {
     size_t take;
 
     /* Top up a partially filled block first. */
@@ -123,7 +116,7 @@ static void sha256_update(sha256_ctx *ctx, const uint8_t *data, size_t len) {
     }
 }
 
-static void sha256_final(sha256_ctx *ctx, uint8_t hash[32]) {
+void eipc_sha256_final(eipc_sha256_ctx *ctx, uint8_t hash[32]) {
     size_t i;
     uint64_t total_bits;
     size_t orig_len = ctx->block_len;
@@ -161,8 +154,8 @@ static void sha256_final(sha256_ctx *ctx, uint8_t hash[32]) {
 }
 
 void eipc_sha256(const uint8_t *data, size_t len, uint8_t hash[32]) {
-    sha256_ctx ctx;
-    sha256_init(&ctx);
-    sha256_update(&ctx, data, len);
-    sha256_final(&ctx, hash);
+    eipc_sha256_ctx ctx;
+    eipc_sha256_init(&ctx);
+    eipc_sha256_update(&ctx, data, len);
+    eipc_sha256_final(&ctx, hash);
 }
