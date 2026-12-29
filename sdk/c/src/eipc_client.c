@@ -244,6 +244,9 @@ eipc_status_t eipc_client_send_complete(eipc_client_t *c,
     char payload_json[EIPC_MAX_PAYLOAD];
     int n;
 
+    char escaped_session[256];
+    char escaped_prompt[EIPC_MAX_PAYLOAD];
+
     if (!c || !c->connected || !prompt) return EIPC_ERR_INVALID;
 
     c->sequence++;
@@ -251,9 +254,12 @@ eipc_status_t eipc_client_send_complete(eipc_client_t *c,
     strncpy(hdr.capability, "ai:chat", sizeof(hdr.capability) - 1);
     hdr.capability[sizeof(hdr.capability) - 1] = '\0';
 
+    eipc_json_escape(session_id ? session_id : "", escaped_session, sizeof(escaped_session));
+    eipc_json_escape(prompt, escaped_prompt, sizeof(escaped_prompt));
+
     n = snprintf(payload_json, sizeof(payload_json),
         "{\"session_id\":\"%s\",\"prompt\":\"%s\",\"model\":\"\",\"max_tokens\":0}",
-        session_id ? session_id : "", prompt);
+        escaped_session, escaped_prompt);
     if (n < 0 || (size_t)n >= sizeof(payload_json)) return EIPC_ERR_FRAME_TOO_LARGE;
 
     return build_and_send(c, EIPC_MSG_COMPLETE, &hdr,

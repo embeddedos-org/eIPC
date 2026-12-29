@@ -188,7 +188,7 @@ static int json_find_float(const char *json, const char *key, float *out) {
 
 /* ---------- JSON Escape Helper ---------- */
 
-static size_t json_escape(const char *src, char *dst, size_t dst_size) {
+size_t eipc_json_escape(const char *src, char *dst, size_t dst_size) {
     size_t si = 0, di = 0;
     if (!src || !dst || dst_size == 0) return 0;
 
@@ -272,9 +272,9 @@ eipc_status_t eipc_chat_request_to_json(const eipc_chat_request_t *req,
 
     if (!req || !buf || !written) return EIPC_ERR_INVALID;
 
-    json_escape(req->session_id, escaped_session, sizeof(escaped_session));
-    json_escape(req->user_prompt, escaped_prompt, sizeof(escaped_prompt));
-    json_escape(req->model, escaped_model, sizeof(escaped_model));
+    eipc_json_escape(req->session_id, escaped_session, sizeof(escaped_session));
+    eipc_json_escape(req->user_prompt, escaped_prompt, sizeof(escaped_prompt));
+    eipc_json_escape(req->model, escaped_model, sizeof(escaped_model));
 
     n = snprintf(buf, buf_size,
         "{\"session_id\":\"%s\","
@@ -311,9 +311,9 @@ eipc_status_t eipc_chat_response_to_json(const eipc_chat_response_t *resp,
 
     if (!resp || !buf || !written) return EIPC_ERR_INVALID;
 
-    json_escape(resp->session_id, escaped_session, sizeof(escaped_session));
-    json_escape(resp->response, escaped_response, sizeof(escaped_response));
-    json_escape(resp->model, escaped_model, sizeof(escaped_model));
+    eipc_json_escape(resp->session_id, escaped_session, sizeof(escaped_session));
+    eipc_json_escape(resp->response, escaped_response, sizeof(escaped_response));
+    eipc_json_escape(resp->model, escaped_model, sizeof(escaped_model));
 
     n = snprintf(buf, buf_size,
         "{\"session_id\":\"%s\","
@@ -381,8 +381,8 @@ eipc_status_t eipc_intent_to_json(const eipc_intent_t *intent,
     if (!intent || !buf || !out_len)
         return EIPC_ERR_INVALID;
 
-    json_escape(intent->intent, escaped_intent, sizeof(escaped_intent));
-    json_escape(intent->session_id, escaped_session, sizeof(escaped_session));
+    eipc_json_escape(intent->intent, escaped_intent, sizeof(escaped_intent));
+    eipc_json_escape(intent->session_id, escaped_session, sizeof(escaped_session));
 
     n = snprintf(buf, buf_size,
         "{\"intent\":\"%s\","
@@ -426,7 +426,7 @@ eipc_status_t eipc_ack_to_json(const eipc_ack_t *ack,
     if (!ack || !buf || !out_len)
         return EIPC_ERR_INVALID;
 
-    json_escape(ack->error, escaped_error, sizeof(escaped_error));
+    eipc_json_escape(ack->error, escaped_error, sizeof(escaped_error));
 
     n = snprintf(buf, buf_size,
         "{\"request_id\":\"%s\","
@@ -480,8 +480,8 @@ eipc_status_t eipc_tool_request_to_json(const eipc_tool_request_t *req,
         if (i > 0)
             args_json[ai++] = ',';
 
-        json_escape(req->args[i].key, ek, sizeof(ek));
-        json_escape(req->args[i].value, ev, sizeof(ev));
+        eipc_json_escape(req->args[i].key, ek, sizeof(ek));
+        eipc_json_escape(req->args[i].value, ev, sizeof(ev));
 
         written = snprintf(args_json + ai, sizeof(args_json) - ai,
                           "\"%s\":\"%s\"", ek, ev);
