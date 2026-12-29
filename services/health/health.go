@@ -27,12 +27,13 @@ type Service struct {
 }
 
 // NewService creates a health service with the given heartbeat interval and
-// liveness timeout.
+// liveness timeout. A non-positive interval uses the five-second default and
+// a non-positive timeout uses the fifteen-second default.
 func NewService(interval, timeout time.Duration) *Service {
-	if interval == 0 {
+	if interval <= 0 {
 		interval = 5 * time.Second
 	}
-	if timeout == 0 {
+	if timeout <= 0 {
 		timeout = 15 * time.Second
 	}
 	return &Service{
