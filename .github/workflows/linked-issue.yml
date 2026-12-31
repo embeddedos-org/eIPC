@@ -33,6 +33,6 @@ permissions:
 
 jobs:
   policy:
-    uses: embeddedos-org/.github/.github/workflows/linked-issue-policy.yml@6322cfedc576b1e4214617c947dfb38b321097d9
+    uses: embeddedos-org/.github/.github/workflows/linked-issue-policy.yml@e192ef1d023efbf0278f3635b0d13b9d241eb02d
     with:
       policy_ref: 9c70a2440f2cfca5551523fc0a18d7e77bf31ab3
