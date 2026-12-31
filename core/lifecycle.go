@@ -51,6 +51,7 @@ type HeartbeatSender struct {
 	endpoint Endpoint
 	config   HeartbeatConfig
 	stopCh   chan struct{}
+	started  bool
 	stopped  bool
 	mu       sync.Mutex
 }
@@ -68,8 +69,16 @@ func NewHeartbeatSender(endpoint Endpoint, config HeartbeatConfig) *HeartbeatSen
 	}
 }
 
-// Start begins sending heartbeats in a background goroutine.
+// Start begins sending heartbeats in a background goroutine. Calling
+// Start again has no effect: only one heartbeat loop runs per sender.
 func (h *HeartbeatSender) Start() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.started {
+		return
+	}
+	h.started = true
+
 	go func() {
 		ticker := time.NewTicker(h.config.Interval)
 		defer ticker.Stop()
