@@ -125,11 +125,11 @@
       </div>
       <div class="feature-card" style="border-top: 3px solid #f0883e;">
         <h3>Pub/Sub Broker</h3>
-        <p>Built-in publish/subscribe broker with topic wildcards, QoS levels, message persistence, and dead-letter queue support.</p>
+        <p>Built-in broker that delivers each message to the services routed for its type, in priority order, or to every subscriber.</p>
       </div>
       <div class="feature-card" style="border-top: 3px solid #f778ba;">
         <h3>Policy Engine</h3>
-        <p>Declarative YAML policies for rate limiting, message size limits, connection quotas, and service-level access rules.</p>
+        <p>Rules that allow an action, deny it, or mark it as needing operator confirmation, with a default for actions that have no rule.</p>
       </div>
       <div class="feature-card" style="border-top: 3px solid #e3b341;">
         <h3>Replay Protection</h3>
@@ -137,7 +137,7 @@
       </div>
       <div class="feature-card" style="border-top: 3px solid #f85149;">
         <h3>JSON-Line Audit Logging</h3>
-        <p>Structured JSON-line logs for every IPC event — connections, messages, auth decisions, errors — with configurable log sinks and rotation.</p>
+        <p>Structured JSON-line records with the time, source, target, action, decision and result, written to a file or to standard output.</p>
       </div>
     </div>
   </section>
@@ -146,22 +146,19 @@
   <div class="section-alt">
     <section class="section">
       <h2 class="section-title">Quick Start</h2>
-      <p class="section-subtitle">Install eIPC and start communicating between processes</p>
-      <pre><code><span style="color: var(--text-muted);"># Install the Go SDK</span>
-go get github.com/embeddedos-org/eIPC
-
-<span style="color: var(--text-muted);"># Create a simple server</span>
-import "github.com/embeddedos-org/eIPC/server"
-
-srv := server.New(server.WithTransport("unix", "/tmp/eipc.sock"))
-srv.Handle("greeting", func(msg *ipc.Message) {
-    msg.Reply([]byte("Hello from eIPC!"))
-})
-srv.Listen()
-
-<span style="color: var(--text-muted);"># Or use the C SDK</span>
+      <p class="section-subtitle">Run the <a href="https://github.com/embeddedos-org/eIPC/tree/master/examples/hello-eipc">hello-eipc</a> example, then use the Go or C SDK in your project</p>
+      <pre><code><span style="color: var(--text-muted);"># Run the example server and client (Go 1.26.10 or newer)</span>
 git clone https://github.com/embeddedos-org/eIPC.git
-cd eIPC &amp;&amp; cmake -B build &amp;&amp; cmake --build build</code></pre>
+cd eIPC
+go run ./examples/hello-eipc/server/   <span style="color: var(--text-muted);"># terminal 1</span>
+go run ./examples/hello-eipc/client/   <span style="color: var(--text-muted);"># terminal 2, also in eIPC</span>
+
+<span style="color: var(--text-muted);"># Add the Go SDK to your own Go module (the module path is lowercase)</span>
+go get github.com/embeddedos-org/eipc@master
+
+<span style="color: var(--text-muted);"># Build the C SDK (CMake 3.14 or newer and a C compiler), in the eIPC folder</span>
+cmake -S sdk/c -B build
+cmake --build build</code></pre>
     </section>
   </div>
 
@@ -186,37 +183,37 @@ cd eIPC &amp;&amp; cmake -B build &amp;&amp; cmake --build build</code></pre>
         <tr>
           <td><code>auth</code></td>
           <td>Capability-based authentication and token management</td>
-          <td><code>eipc/auth</code></td>
+          <td><code>eipc/<wbr>security/<wbr>auth</code></td>
         </tr>
         <tr>
-          <td><code>crypto</code></td>
-          <td>HMAC-SHA256 signing, nonce generation, key rotation</td>
-          <td><code>eipc/crypto</code></td>
+          <td><code>integrity</code></td>
+          <td>HMAC-SHA256 signing and verification</td>
+          <td><code>eipc/<wbr>security/<wbr>integrity</code></td>
+        </tr>
+        <tr>
+          <td><code>keyring</code></td>
+          <td>In-memory key store with expiry and rotation</td>
+          <td><code>eipc/<wbr>security/<wbr>keyring</code></td>
         </tr>
         <tr>
           <td><code>broker</code></td>
-          <td>Pub/sub broker — topics, wildcards, QoS, persistence</td>
-          <td><code>eipc/broker</code></td>
+          <td>Pub/sub broker — routes by message type, fan-out</td>
+          <td><code>eipc/<wbr>services/<wbr>broker</code></td>
         </tr>
         <tr>
           <td><code>policy</code></td>
-          <td>Policy engine — rate limits, quotas, access rules</td>
-          <td><code>eipc/policy</code></td>
+          <td>Policy engine — allow, deny or require confirmation</td>
+          <td><code>eipc/<wbr>services/<wbr>policy</code></td>
         </tr>
         <tr>
           <td><code>audit</code></td>
-          <td>JSON-line audit logging with configurable sinks</td>
-          <td><code>eipc/audit</code></td>
+          <td>JSON-line audit logging to a file or standard output</td>
+          <td><code>eipc/<wbr>services/<wbr>audit</code></td>
         </tr>
         <tr>
-          <td><code>client</code></td>
-          <td>Client SDK — connect, send, receive, subscribe</td>
-          <td><code>eipc/client</code></td>
-        </tr>
-        <tr>
-          <td><code>server</code></td>
-          <td>Server SDK — listen, handle, broadcast, middleware</td>
-          <td><code>eipc/server</code></td>
+          <td><code>core</code></td>
+          <td>Client and server endpoints, messages, message router</td>
+          <td><code>eipc/core</code></td>
         </tr>
       </tbody>
     </table>
