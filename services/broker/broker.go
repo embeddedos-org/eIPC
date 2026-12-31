@@ -105,19 +105,7 @@ func (b *Broker) Route(msg core.Message) []RouteResult {
 	for i, sub := range subs {
 		err := sub.Endpoint.Send(msg)
 		results[i] = RouteResult{ServiceID: sub.ServiceID, Err: err}
-		if b.audit != nil {
-			decision := "delivered"
-			result := "ok"
-			if err != nil {
-				decision = "failed"
-				result = err.Error()
-			}
-			_ = b.audit.Log(audit.Entry{
-				RequestID: msg.RequestID, Source: msg.Source,
-				Target: sub.ServiceID, Action: string(msg.Type),
-				Decision: decision, Result: result,
-			})
-		}
+		b.auditDelivery(msg, sub.ServiceID, err)
 	}
 	return results
 }
@@ -144,8 +132,30 @@ func (b *Broker) Fanout(msg core.Message) []RouteResult {
 	for i, sub := range subs {
 		err := sub.Endpoint.Send(msg)
 		results[i] = RouteResult{ServiceID: sub.ServiceID, Err: err}
+		b.auditDelivery(msg, sub.ServiceID, err)
 	}
 	return results
+}
+
+// auditDelivery records the outcome of sending msg to one subscriber.
+// Route and Fanout both deliver messages, so both write an entry per
+// delivery; the security model lists message dispatch results among the
+// events the audit trail captures.
+func (b *Broker) auditDelivery(msg core.Message, target string, err error) {
+	if b.audit == nil {
+		return
+	}
+	decision := "delivered"
+	result := "ok"
+	if err != nil {
+		decision = "failed"
+		result = err.Error()
+	}
+	_ = b.audit.Log(audit.Entry{
+		RequestID: msg.RequestID, Source: msg.Source,
+		Target: target, Action: string(msg.Type),
+		Decision: decision, Result: result,
+	})
 }
 
 // FanoutFor is Fanout with the same identity binding: the message is
