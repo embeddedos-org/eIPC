@@ -47,7 +47,7 @@ func (kr *Keyring) Generate(id string, keyLen int, ttl time.Duration) (*KeyEntry
 	kr.mu.Lock()
 	defer kr.mu.Unlock()
 	kr.keys[id] = entry
-	return entry, nil
+	return entry.clone(), nil
 }
 
 func (kr *Keyring) Store(id string, key []byte, ttl time.Duration) error {
@@ -79,7 +79,7 @@ func (kr *Keyring) Lookup(id string) (*KeyEntry, error) {
 	if !entry.ExpiresAt.IsZero() && time.Now().After(entry.ExpiresAt) {
 		return nil, fmt.Errorf("key %q has expired", id)
 	}
-	return entry, nil
+	return entry.clone(), nil
 }
 
 func (kr *Keyring) Revoke(id string) error {
@@ -127,7 +127,17 @@ func (kr *Keyring) Rotate(id string, keyLen int, ttl time.Duration) (*KeyEntry, 
 	}
 	kr.keys[id] = entry
 	kr.mu.Unlock()
-	return entry, nil
+	return entry.clone(), nil
+}
+
+// clone returns a copy of e with its own Key slice. Store already copies
+// the caller's key on the way in; the entries handed back out are copied
+// too, so a caller cannot change the stored key material and reading a
+// returned entry does not race with Revoke or Rotate updating the stored one.
+func (e *KeyEntry) clone() *KeyEntry {
+	c := *e
+	c.Key = append([]byte(nil), e.Key...)
+	return &c
 }
 
 func (kr *Keyring) ListActive() []KeyEntry {
