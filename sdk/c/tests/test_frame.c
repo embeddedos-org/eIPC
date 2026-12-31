@@ -7,6 +7,10 @@
  */
 #include <stdio.h>
 #include <string.h>
+/* These tests call assert() for their side effects too. Release builds
+   define NDEBUG, which removes assert() and those calls with it, so the
+   test would report success without checking anything. Keep the checks. */
+#undef NDEBUG
 #include <assert.h>
 #include "eipc_types.h"
 #include "eipc.h"
