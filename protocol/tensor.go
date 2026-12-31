@@ -240,7 +240,13 @@ func appendStringField(buf []byte, s string) []byte {
 // instead of allocating. Semantic checks (strides, dims, shm name) belong
 // to Validate, which the caller should run before mapping anything.
 func DecodeTensor(r io.Reader) (*TensorDescriptor, error) {
-	head := make([]byte, 2)
+	// Every fixed-size field and every bounded string is read into
+	// one per-call scratch buffer, one io.ReadFull per field exactly
+	// as before, so short reads report the same field and the same
+	// io.EOF / io.ErrUnexpectedEOF. Each length is bounds-checked
+	// before its field is read or anything is allocated for it.
+	var scratch [decodeScratchLen]byte
+	head := scratch[:2]
 	if _, err := io.ReadFull(r, head); err != nil {
 		return nil, fmt.Errorf("read dtype/ndim: %w", err)
 	}
@@ -250,73 +256,81 @@ func DecodeTensor(r io.Reader) (*TensorDescriptor, error) {
 		return nil, fmt.Errorf("%w: ndim=%d", ErrTensorTooLarge, ndim)
 	}
 
-	readInt64s := func(n int) ([]int64, error) {
-		raw := make([]byte, n*8)
-		if _, err := io.ReadFull(r, raw); err != nil {
-			return nil, err
-		}
-		out := make([]int64, n)
-		for i := range out {
-			out[i] = int64(binary.BigEndian.Uint64(raw[i*8 : (i+1)*8]))
-		}
-		return out, nil
+	raw := scratch[:ndim*8]
+	if _, err := io.ReadFull(r, raw); err != nil {
+		return nil, fmt.Errorf("read shape: %w", err)
+	}
+	// Shape and Strides share one allocation; the full slice
+	// expression caps Shape so appending to it cannot overwrite
+	// Strides.
+	dims := make([]int64, 2*ndim)
+	d.Shape, d.Strides = dims[:ndim:ndim], dims[ndim:]
+	for i := range d.Shape {
+		d.Shape[i] = int64(binary.BigEndian.Uint64(raw[i*8 : (i+1)*8]))
+	}
+	if _, err := io.ReadFull(r, raw); err != nil {
+		return nil, fmt.Errorf("read strides: %w", err)
+	}
+	for i := range d.Strides {
+		d.Strides[i] = int64(binary.BigEndian.Uint64(raw[i*8 : (i+1)*8]))
 	}
 
 	var err error
-	if d.Shape, err = readInt64s(ndim); err != nil {
-		return nil, fmt.Errorf("read shape: %w", err)
-	}
-	if d.Strides, err = readInt64s(ndim); err != nil {
-		return nil, fmt.Errorf("read strides: %w", err)
-	}
-	if d.ShmName, err = readStringField(r, MaxTensorShmNameLen, "shm_name"); err != nil {
+	if d.ShmName, err = readStringField(r, scratch[:], MaxTensorShmNameLen, "shm_name"); err != nil {
 		return nil, err
 	}
 
-	var offSize [16]byte
-	if _, err := io.ReadFull(r, offSize[:]); err != nil {
+	offSize := scratch[:16]
+	if _, err := io.ReadFull(r, offSize); err != nil {
 		return nil, fmt.Errorf("read offset/size: %w", err)
 	}
 	d.Offset = binary.BigEndian.Uint64(offSize[0:8])
 	d.Size = binary.BigEndian.Uint64(offSize[8:16])
 
-	var ncapBuf [2]byte
-	if _, err := io.ReadFull(r, ncapBuf[:]); err != nil {
+	ncapBuf := scratch[:2]
+	if _, err := io.ReadFull(r, ncapBuf); err != nil {
 		return nil, fmt.Errorf("read capability count: %w", err)
 	}
-	ncap := int(binary.BigEndian.Uint16(ncapBuf[:]))
+	ncap := int(binary.BigEndian.Uint16(ncapBuf))
 	if ncap > MaxTensorCaps {
 		return nil, fmt.Errorf("%w: %d capabilities", ErrTensorTooLarge, ncap)
 	}
 	if ncap > 0 {
 		d.Capabilities = make([]string, 0, ncap)
 		for i := 0; i < ncap; i++ {
-			c, err := readStringField(r, MaxTensorCapLen, "capability")
+			c, err := readStringField(r, scratch[:], MaxTensorCapLen, "capability")
 			if err != nil {
 				return nil, err
 			}
 			d.Capabilities = append(d.Capabilities, c)
 		}
 	}
-	if d.ModelDigest, err = readStringField(r, MaxTensorDigestLen, "model_digest"); err != nil {
+	if d.ModelDigest, err = readStringField(r, scratch[:], MaxTensorDigestLen, "model_digest"); err != nil {
 		return nil, err
 	}
 	return d, nil
 }
 
-func readStringField(r io.Reader, max int, what string) (string, error) {
-	var ln [2]byte
-	if _, err := io.ReadFull(r, ln[:]); err != nil {
+// decodeScratchLen is the largest single field DecodeTensor reads:
+// a shape or strides array, offset+size, or any bounded string.
+const decodeScratchLen = max(MaxTensorDims*8, 16, MaxTensorShmNameLen, MaxTensorCapLen, MaxTensorDigestLen)
+
+// readStringField reads a 2-byte length and then that many bytes into
+// scratch, refusing lengths above max before reading the body.
+// scratch must hold at least max bytes.
+func readStringField(r io.Reader, scratch []byte, max int, what string) (string, error) {
+	ln := scratch[:2]
+	if _, err := io.ReadFull(r, ln); err != nil {
 		return "", fmt.Errorf("read %s length: %w", what, err)
 	}
-	n := int(binary.BigEndian.Uint16(ln[:]))
+	n := int(binary.BigEndian.Uint16(ln))
 	if n > max {
 		return "", fmt.Errorf("%w: %s length %d", ErrTensorTooLarge, what, n)
 	}
 	if n == 0 {
 		return "", nil
 	}
-	buf := make([]byte, n)
+	buf := scratch[:n]
 	if _, err := io.ReadFull(r, buf); err != nil {
 		return "", fmt.Errorf("read %s: %w", what, err)
 	}
