@@ -105,6 +105,9 @@ export EIPC_HMAC_KEY='<at least 32 bytes of secret>'
 ./bin/eipc-cli ping   --addr 127.0.0.1:9090
 ```
 
+`send` and `ping` wait up to 5 seconds for a reply; `--timeout` changes that.
+`ping` exits with status 1 when no reply arrives.
+
 Other environment variables read by `config/` and `transport/tcp`:
 `EIPC_HMAC_KEY_<SERVICE>` / `EIPC_KEY_FILE_<SERVICE>` (per-service keys),
 `EIPC_SESSION_TTL`, `EIPC_MAX_CONNECTIONS`, `EIPC_TLS_CERT`, `EIPC_TLS_KEY`,

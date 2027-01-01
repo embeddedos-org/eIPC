@@ -76,7 +76,7 @@ Usage:
 Commands:
   send     Send a single message to an EIPC server
   listen   Connect and print incoming messages
-  ping     Send a heartbeat and wait for response
+  ping     Send a heartbeat and wait for response (exit status 1 if none arrives)
   help     Show this help message
 
 Environment:
