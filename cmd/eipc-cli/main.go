@@ -13,6 +13,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -24,6 +25,25 @@ import (
 	"github.com/embeddedos-org/eipc/protocol"
 	"github.com/embeddedos-org/eipc/transport/tcp"
 )
+
+// defaultReplyWait is how long send and ping wait for a reply when
+// --timeout is not given.
+const defaultReplyWait = 5 * time.Second
+
+// replyWaitFlag adds --timeout to a command that waits for one reply.
+func replyWaitFlag(fs *flag.FlagSet) *time.Duration {
+	return fs.Duration("timeout", defaultReplyWait, "how long to wait for a reply (for example 500ms, 5s)")
+}
+
+// checkReplyWait ends the command when --timeout is zero or negative: a
+// deadline that has already passed would report "no response" from a peer
+// that was never given time to answer.
+func checkReplyWait(wait time.Duration) {
+	if wait <= 0 {
+		fmt.Fprintf(os.Stderr, "--timeout must be greater than zero, got %v\n", wait)
+		os.Exit(2)
+	}
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -71,7 +91,9 @@ func cmdSend(args []string) {
 	payload := fs.String("payload", `{}`, "JSON payload")
 	source := fs.String("source", "eipc-cli", "source service ID")
 	capability := fs.String("cap", "", "capability header")
+	wait := replyWaitFlag(fs)
 	_ = fs.Parse(args)
+	checkReplyWait(*wait)
 
 	hmacKey, err := config.LoadHMACKey()
 	if err != nil {
@@ -105,6 +127,11 @@ func cmdSend(args []string) {
 
 	fmt.Printf("sent type=%s to=%s size=%d bytes\n", *msgType, *addr, len(*payload))
 
+	// Without a read deadline a peer that accepts the connection and never
+	// answers keeps this command waiting for as long as the connection lasts.
+	if err := conn.SetReadDeadline(time.Now().Add(*wait)); err != nil {
+		log.Fatalf("set reply deadline: %v", err)
+	}
 	resp, err := ep.Receive()
 	if err != nil {
 		fmt.Printf("no response (connection closed or timeout)\n")
@@ -153,7 +180,9 @@ func cmdListen(args []string) {
 func cmdPing(args []string) {
 	fs := flag.NewFlagSet("ping", flag.ExitOnError)
 	addr := fs.String("addr", config.LoadListenAddr(), "server address")
+	wait := replyWaitFlag(fs)
 	_ = fs.Parse(args)
+	checkReplyWait(*wait)
 
 	hmacKey, err := config.LoadHMACKey()
 	if err != nil {
@@ -184,12 +213,23 @@ func cmdPing(args []string) {
 		log.Fatalf("send ping: %v", err)
 	}
 
+	// The same deadline as in send: a ping has to end when nothing answers.
+	if err := conn.SetReadDeadline(time.Now().Add(*wait)); err != nil {
+		log.Fatalf("set reply deadline: %v", err)
+	}
 	_, err = ep.Receive()
 	elapsed := time.Since(start)
 
 	if err != nil {
-		fmt.Printf("ping %s: no response (%v)\n", *addr, err)
-		return
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			fmt.Printf("ping %s: no response within %v\n", *addr, *wait)
+		} else {
+			fmt.Printf("ping %s: no response (%v)\n", *addr, err)
+		}
+		// A ping that got no answer has failed; os.Exit skips the deferred
+		// Close, so close the connection here.
+		_ = conn.Close()
+		os.Exit(1)
 	}
 	fmt.Printf("ping %s: rtt=%v\n", *addr, elapsed)
 }
