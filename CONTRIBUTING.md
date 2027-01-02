@@ -34,10 +34,14 @@ go test -race -v ./...
 ```bash
 cd sdk/c
 mkdir build && cd build
-cmake ..
+cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 cmake --build .
 ctest --output-on-failure
 ```
+
+`-DBUILD_TESTING=ON` is needed: without it the tests are not built and `ctest`
+prints "No tests were found!!!". Keep the Debug build type, as the `c-tests`
+CI job does: the tests are `assert()`-based.
 
 ## CI Requirements
 
@@ -64,7 +68,7 @@ gofmt -l .
 
 # C SDK
 cd sdk/c && mkdir -p build && cd build
-cmake ..
+cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 cmake --build .
 ctest --output-on-failure
 ```
