@@ -54,19 +54,43 @@ func configureLine(block []string) string {
 	return ""
 }
 
-func hasArg(command, arg string) bool {
+// cmakeOptions returns the -D options that a configure command passes to
+// CMake. A shell comment ends the command, and a repeated option keeps its last
+// value, as in CMake.
+func cmakeOptions(command string) map[string]string {
+	options := map[string]string{}
 	for _, field := range strings.Fields(command) {
-		if field == arg {
-			return true
+		if strings.HasPrefix(field, "#") {
+			break
 		}
+		if !strings.HasPrefix(field, "-D") {
+			continue
+		}
+		name, value, _ := strings.Cut(strings.TrimPrefix(field, "-D"), "=")
+		name, _, _ = strings.Cut(name, ":") // -DNAME:TYPE=value
+		options[name] = value
 	}
-	return false
+	return options
 }
 
-func TestCSDKTestsStillNeedAnOption(t *testing.T) {
-	cmake := readDoc(t, "sdk/c/CMakeLists.txt")
-	if !strings.Contains(cmake, "if(BUILD_TESTING OR EIPC_BUILD_TESTS)") {
-		t.Fatal("sdk/c/CMakeLists.txt no longer guards the tests with BUILD_TESTING or EIPC_BUILD_TESTS: update the checks in this file")
+// testsOn reports whether the options switch the C tests on.
+func testsOn(options map[string]string) bool {
+	return options["BUILD_TESTING"] == "ON" || options["EIPC_BUILD_TESTS"] == "ON"
+}
+
+func TestCMakeOptionsAreTheOnesCMakeReceives(t *testing.T) {
+	for command, want := range map[string]bool{
+		"cmake ..":                                               false,
+		"cmake .. -DBUILD_TESTING=ON":                            true,
+		"cmake .. -DBUILD_TESTING:BOOL=ON":                       true,
+		"cmake .. -DEIPC_BUILD_TESTS=ON":                         true,
+		"cmake .. -DCMAKE_BUILD_TYPE=Debug # -DBUILD_TESTING=ON": false,
+		"cmake .. -DBUILD_TESTING=ON -DBUILD_TESTING=OFF":        false,
+		"cmake .. -DBUILD_TESTING=OFF -DBUILD_TESTING=ON":        true,
+	} {
+		if got := testsOn(cmakeOptions(command)); got != want {
+			t.Errorf("%q: tests on = %v, want %v", command, got, want)
+		}
 	}
 }
 
@@ -83,11 +107,12 @@ func TestDocumentedCTestStepsBuildTheTests(t *testing.T) {
 					t.Errorf("block %d runs ctest without a cmake configure command", i+1)
 					continue
 				}
-				if !hasArg(configure, "-DBUILD_TESTING=ON") && !hasArg(configure, "-DEIPC_BUILD_TESTS=ON") {
+				options := cmakeOptions(configure)
+				if !testsOn(options) {
 					t.Errorf("block %d: %q does not switch the tests on, so ctest finds none", i+1, configure)
 				}
 				for _, noAsserts := range []string{"Release", "RelWithDebInfo", "MinSizeRel"} {
-					if hasArg(configure, "-DCMAKE_BUILD_TYPE="+noAsserts) {
+					if options["CMAKE_BUILD_TYPE"] == noAsserts {
 						t.Errorf("block %d: %q builds without assert(), so the tests check nothing", i+1, configure)
 					}
 				}

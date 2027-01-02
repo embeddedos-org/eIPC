@@ -36,12 +36,14 @@ cd sdk/c
 mkdir build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 cmake --build .
-ctest --output-on-failure
+ctest -C Debug --output-on-failure
 ```
 
 `-DBUILD_TESTING=ON` is needed: without it the tests are not built and `ctest`
 prints "No tests were found!!!". Keep the Debug build type, as the `c-tests`
-CI job does: the tests are `assert()`-based.
+CI job does: the tests are `assert()`-based. `-C Debug` is for generators with
+several configurations, such as Visual Studio, where `ctest` does not run the
+tests without it; the others ignore it.
 
 ## CI Requirements
 
@@ -70,7 +72,7 @@ gofmt -l .
 cd sdk/c && mkdir -p build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
 cmake --build .
-ctest --output-on-failure
+ctest -C Debug --output-on-failure
 ```
 
 ### Nightly Regression (Informational)
